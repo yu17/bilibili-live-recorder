@@ -11,6 +11,7 @@ class BaseLive:
             'User-Agent': 'Mozilla/5.0 (Macintosh; Intel Mac OS X 10_12_6) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/83.0.4103.116 Safari/537.36 '
         }
         self.session = requests.session()
+        self.session.trust_env = False
         self.site_name = ''
         self.site_domain = ''
         self.cookies = None

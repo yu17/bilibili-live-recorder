@@ -9,6 +9,7 @@ import utils
 import re
 import multiprocessing, threading
 import urllib3
+
 urllib3.disable_warnings()
 
 # youtube-url https://www.youtube.com/embed/live_stream?channel=UC8NZiqKx6fsDT3AVcMiVFyA&autoplay=1
@@ -24,7 +25,14 @@ class BiliBiliLiveRecorder(BiliBiliLive):
         if not os.path.exists(saving_path):
             utils.print_log(self.room_id, f'Warning: The saving path does not exist! Creating directories: {self.saving_path}')
             try:
-                os.makedirs(self.saving_path)
+                room_info = self.get_room_info()
+                if room_info['status']:
+                    self.inform(room_id=self.room_id,
+                                desp=room_info['roomname'])
+                    self.print(self.room_id, room_info['roomname'])
+                    break
+                else:
+                    self.print(self.room_id, '等待开播')
             except Exception as e:
                 utils.print_log(self.room_id, f'Error: Failed to create directories: {self.saving_path}: {str(e)}\nPlease check if the path is writable and set to the proper permissions.')
                 return None
@@ -67,8 +75,10 @@ class BiliBiliLiveRecorder(BiliBiliLive):
             headers = dict()
             headers['Accept-Encoding'] = 'identity'
             headers['User-Agent'] = 'Mozilla/5.0 (Windows NT 6.1; Trident/7.0; rv:11.0) like Gecko'
-            headers['Referer'] = re.findall(r'(https://.*\/).*\.flv', record_url)[0]
-            resp = requests.get(record_url, stream=True, headers=headers)
+            headers['Referer'] = re.findall(
+                r'(https://.*\/).*\.flv',
+                record_url)[0]
+            resp = self.session.get(record_url, stream=True, headers=headers)
             if not resp.ok:
                 raise Exception("Stream not available. Received code "+str(resp.status_code))
             with open(os.path.join(self.saving_path, self.fname+'.flv'), "ab") as f:
@@ -115,6 +125,18 @@ class BiliBiliLiveRecorder(BiliBiliLive):
                 self.recording_lock.release()
             elif self.recording_lock.locked():
                 self.recording_lock.release()
+
+        while True:
+            try:
+                urls = self.check(interval=self.check_interval)
+                filename = utils.generate_filename(self.room_id)
+                utils.checkRecordDirExisted()
+                c_filename = os.path.join(os.getcwd(), 'files', filename)
+                self.record(urls[0], c_filename)
+                self.print(self.room_id, '录制完成' + c_filename)
+            except Exception as e:
+                self.print(self.room_id,
+                           'Error while checking or recording:' + str(e))
 
 def signal_handler(sig, frame):
     glob_vars = frame.f_back.f_back.f_back.f_locals
@@ -191,3 +213,13 @@ if __name__ == '__main__':
 #                proc.join()
 #                room_processors[i] = multiprocessing.Process(target=recording_rooms[i].run)
 #        time.sleep(300)
+        raise ValueError('请检查输入的命令是否正确 例如：python3 run.py 10086')
+
+    mp = multiprocessing.Process
+    tasks = [
+        mp(target=BiliBiliLiveRecorder(room_id).run) for room_id in input_id
+    ]
+    for i in tasks:
+        i.start()
+    for i in tasks:
+        i.join()
