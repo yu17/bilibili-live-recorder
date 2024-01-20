@@ -89,6 +89,7 @@ class LARParse:
         self.report_generation_flag = 0
         self.concatenate = False
         self.POPULARITY_FREQ = 30 # Popularity is updated at fixed rate of /30s
+        self.savefile = {}
 
     def stats_init(self,timestamp):
         self.individual_users = []
@@ -216,6 +217,7 @@ class LARParse:
         danmaku.grid(True,which='major',axis='x',color='dimgray',linestyle='-')
         danmaku.grid(True,which='minor',axis='x',color='lightgray',linestyle='--')
         danmaku.grid(True,which='major',axis='y',color='lightgray',linestyle='--')
+        danmaku.set_ylim(bottom=0)
         danmaku.legend(loc='upper left')
         #danmaku.xaxis.set_major_formatter(mdates.DateFormatter('%H:%M',tz=dt.timezone.utc))
         danmaku.xaxis.set_ticks([])
@@ -250,7 +252,7 @@ class LARParse:
         for filename in filelist:
             with open(filename,'r') as f:
                 record_match = self.stampreg.match(f.readline())
-                timestamps.append(int(int(record_match.group(1))-float(record_match.group(3))*1000))
+                timestamps.append(int(int(record_match.group(1))-float(record_match.group(3).split(',')[0])*1000))
         return np.array(filelist)[np.argsort(timestamps)],np.sort(timestamps)
 
     def parse(self,filelist):
@@ -281,11 +283,11 @@ class LARParse:
                         print(f"Warning: Malformed LAR file with {info.group(2)} entry tag!\n")
             self.stats_wrapup()
             if self.report_generation_flag&1:
-                self.stats_genreport_public(re.sub(r'.lar$','.clipguide.png',filelist[0]))
+                self.stats_genreport_public(list(self.savefile.values())[0] if self.savefile else re.sub(r'.lar$','.clipguide.png',filelist[0]))
             if self.report_generation_flag&2:
-                self.stats_genreport_sensitive(re.sub(r'.lar$','.sensitive.png',filelist[0]))
+                self.stats_genreport_sensitive(list(self.savefile.values())[0] if self.savefile else re.sub(r'.lar$','.sensitive.png',filelist[0]))
             if self.report_generation_flag&4:
-                self.stats_genreport_text(re.sub(r'.lar$','.sensitive.txt',filelist[0]))
+                self.stats_genreport_text(re.sub(list(self.savefile.values())[0] if self.savefile else r'.lar$','.sensitive.txt',filelist[0]))
             exit(0)
         # Process as seperate files
         for filename in filelist:
@@ -302,6 +304,7 @@ class LARParse:
             self.stats_init(self.timestamp_list[0])
             for entry in records:
                 info = self.stampreg.match(entry)
+                print(f'Processing {info.group(1)}',end='\r')
                 if info.group(2)=='DANMAKU':
                     self.parse_danmaku(int(info.group(1)),info.group(3),entry[info.end():])
                 elif info.group(2)=='GIFT':
@@ -316,11 +319,11 @@ class LARParse:
                     print(f"Warning: Malformed LAR file with {info.group(2)} entry tag!\n")
             self.stats_wrapup()
             if self.report_generation_flag&1:
-                self.stats_genreport_public(re.sub(r'.lar$','.clipguide.png',filename))
+                self.stats_genreport_public(self.savefile[filename] if self.savefile and filename in self.savefile else re.sub(r'.lar$','.clipguide.png',filename))
             if self.report_generation_flag&2:
-                self.stats_genreport_sensitive(re.sub(r'.lar$','.sensitive.png',filename))
+                self.stats_genreport_sensitive(self.savefile[filename] if self.savefile and filename in self.savefile else re.sub(r'.lar$','.sensitive.png',filename))
             if self.report_generation_flag&4:
-                self.stats_genreport_text(re.sub(r'.lar$','.sensitive.txt',filename))
+                self.stats_genreport_text(self.savefile[filename] if self.savefile and filename in self.savefile else re.sub(r'.lar$','.sensitive.txt',filename))
 
     def parse_danmaku(self,timestamp,meta,danmaku):
         meta = [float(i) for i in meta.split(',')]
@@ -337,7 +340,7 @@ class LARParse:
             self.individual_users.append(edata.uid)
         self.cache_danmaku.append(edata)
         #while len(self.trend_danmaku)*self.resolution<self.reltime:
-        while len(self.trend_danmaku)*self.resolution<(self.abstime-self.abstime_start)/1000:
+        while len(self.trend_danmaku)*self.resolution<=(self.abstime-self.abstime_start)/1000:
             self.trend_danmaku.append(0)
         #self.trend_danmaku[int(edata.time_rel)//self.resolution] += 1
         self.trend_danmaku[(edata.time_abs-self.abstime_start)//1000//self.resolution] += 1
@@ -357,14 +360,14 @@ class LARParse:
             self.individual_users.append(edata.uid)
         if edata.gift_coin_type == 'silver' or edata.gift_price == 0:
             self.cache_gift_free.append(edata)
-            while len(self.trend_gift_free)*self.resolution<(self.abstime-self.abstime_start)/1000:
+            while len(self.trend_gift_free)*self.resolution<=(self.abstime-self.abstime_start)/1000:
                 self.trend_gift_free.append(0)
             self.trend_gift_free[(edata.time_abs-self.abstime_start)//1000//self.resolution] += edata.gift_coin_count/1000
         else:
             self.cache_gift_paid.append(edata)
             self.total_income += edata.gift_coin_count/1000
             self.total_income_gift += edata.gift_coin_count/1000
-            while len(self.trend_gift_paid)*self.resolution<(self.abstime-self.abstime_start)/1000:
+            while len(self.trend_gift_paid)*self.resolution<=(self.abstime-self.abstime_start)/1000:
                 self.trend_gift_paid.append(0)
             self.trend_gift_paid[(edata.time_abs-self.abstime_start)//1000//self.resolution] += edata.gift_coin_count/1000
 
@@ -383,7 +386,7 @@ class LARParse:
         self.total_income += edata.SC_price
         self.total_income_sc += edata.SC_price
         self.cache_sc.append(edata)
-        while len(self.trend_sc)*self.resolution<(self.abstime-self.abstime_start)/1000:
+        while len(self.trend_sc)*self.resolution<=(self.abstime-self.abstime_start)/1000:
             self.trend_sc.append(0)
         self.trend_sc[(edata.time_abs-self.abstime_start)//1000//self.resolution] += edata.SC_price
 
@@ -407,7 +410,7 @@ class LARParse:
         elif edata.guard==1:
             self.total_guards_l1 += 1
         self.cache_guard.append(edata)
-        while len(self.trend_guard)*self.resolution<(self.abstime-self.abstime_start)/1000:
+        while len(self.trend_guard)*self.resolution<=(self.abstime-self.abstime_start)/1000:
             self.trend_guard.append(0)
         self.trend_guard[(edata.time_abs-self.abstime_start)//1000//self.resolution] += edata.gift_price/1000
 
@@ -420,7 +423,7 @@ class LARParse:
         self.abstime = max(self.abstime,timestamp)
         self.max_pop = max(self.max_pop,popularity)
         self.cache_pop.append((timestamp,meta,popularity))
-        while len(self.trend_pop)*self.resolution<(self.abstime-self.abstime_start)/1000:
+        while len(self.trend_pop)*self.resolution<=(self.abstime-self.abstime_start)/1000:
             self.trend_pop.append(0)
             self.trend_pop_count.append(0)
         self.trend_pop[(timestamp-self.abstime_start)//1000//self.resolution] += popularity
@@ -443,4 +446,9 @@ if __name__=='__main__':
             break
     if not pr.report_generation_flag:
         pr.report_generation_flag = 1
-    pr.parse(sys.argv[i:])
+    
+    try:
+        pr.parse(sys.argv[i:])
+    except Exception as e:
+        print('')
+        print(e)

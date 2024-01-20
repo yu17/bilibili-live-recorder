@@ -65,12 +65,20 @@ class BLiveLARlogger(blivedm.BLiveClient):
 
     def terminate(self):
         if self.is_running:
+            utils.print_log("Cut 1.")
             future = self.stop()
+            utils.print_log("Cut 2.")
             future.add_done_callback(lambda _future: asyncio.ensure_future(self.close()))
+            utils.print_log("Cut 3.")
         else:
+            utils.print_log("Cut 4.")
             asyncio.ensure_future(self.close())
+            utils.print_log("Cut 5.")
         #self.async_loop.stop()
+        utils.print_log("Cut 6.")
         self.async_proc.terminate()
+        utils.print_log("Cut 7.")
         self.async_proc.join()
+        utils.print_log("Cut 8.")
         self.saving_file.close()
         utils.print_log(self.room_id_log, 'Live Activity Record saved at '+self.saving_path)

@@ -87,8 +87,8 @@ class BiliBiliLiveRecorder(BiliBiliLive):
                 if isinstance(res, list):
                     self.fname = utils.generate_filename(self.room_id,self.room_info['roomname'])
                     if self.capture_danmaku:
-                        self.dmlogger = dmxml.BLiveXMLlogger(self.room_id, uid=0)
-                        self.dmlogger.run(saving_path = os.path.join(self.saving_path, self.fname+'.xml'))
+                        #self.dmlogger = dmxml.BLiveXMLlogger(self.room_id, uid=0)
+                        #self.dmlogger.run(saving_path = os.path.join(self.saving_path, self.fname+'.xml'))
                         self.lalogger = dmlar.BLiveLARlogger(self.room_id, uid=0)
                         self.lalogger.run(saving_path = os.path.join(self.saving_path, self.fname+'.lar'))
                     self.stream_rec_thread = threading.Thread(target = self.record, args = (res[0],))
@@ -97,8 +97,8 @@ class BiliBiliLiveRecorder(BiliBiliLive):
                     if self.recording_lock.acquire(timeout = self.check_interval):
                         self.stream_rec_thread.join()
                         if self.capture_danmaku:
-                            self.dmlogger.terminate()
-                            del self.dmlogger
+                            #self.dmlogger.terminate()
+                            #del self.dmlogger
                             self.lalogger.terminate()
                             del self.lalogger
                         self.recording_lock.release()
@@ -108,10 +108,12 @@ class BiliBiliLiveRecorder(BiliBiliLive):
             utils.print_log(self.room_id, 'Error while checking or recording:' + str(e))
         finally:
             if self.recording_lock.locked() and self.capture_danmaku:
-                self.dmlogger.terminate()
-                del self.dmlogger
+                #self.dmlogger.terminate()
+                #del self.dmlogger
                 self.lalogger.terminate()
                 del self.lalogger
+                self.recording_lock.release()
+            elif self.recording_lock.locked():
                 self.recording_lock.release()
 
 def signal_handler(sig, frame):
@@ -164,10 +166,21 @@ if __name__ == '__main__':
     
     room_processors = [multiprocessing.Process(target=i.run) for i in recording_rooms]
 
-    for i in room_processors:
-        i.start()
-    for i in room_processors:
-        i.join()
+    for proc in room_processors:
+        proc.start()
+
+    time.sleep(2)
+
+    while True:
+        time.sleep(30)
+        for i,proc in enumerate(room_processors):
+            proc.join(0.1)
+            if not proc.is_alive():
+                print('Room', recording_rooms[i].room_id, 'terminated')
+                room_processors.remove(proc)
+                proc = multiprocessing.Process(target=recording_rooms[i].run)
+                proc.start()
+                room_processors.insert(i,proc)
 
 #    for proc in room_processors:
 #        proc.start()
