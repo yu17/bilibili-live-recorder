@@ -12,13 +12,10 @@
 	},
 	"rooms":[
 		{
-			"room_id": 1,
-			"check_interval": 60,
-			"saving_path": "files",
-			"capture_danmaku": false
+			"room_id": 354185
 		},
 		{
-			"room_id": 3
+			"room_id": 36
 		}
 	]
 }
