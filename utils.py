@@ -1,9 +1,8 @@
 import time
 import requests
-import config
 import os
 
-inform_url = 'https://sctapi.ftqq.com/' + config.send_key + '.send'
+#inform_url = 'https://sctapi.ftqq.com/' + config.send_key + '.send'
 
 
 def get_current_time(time_format):

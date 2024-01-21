@@ -1,21 +1,24 @@
 from Live import BiliBiliLive
-import blivedm_xml_logger as dmxml
+#import blivedm_xml_logger as dmxml
 import blivedm_lar_logger as dmlar
 import json
 import os, sys, signal
-import requests
+#import requests
 import time
 import utils
 import re
 import multiprocessing, threading
 import urllib3
+#import asyncio
 
 urllib3.disable_warnings()
 
 # youtube-url https://www.youtube.com/embed/live_stream?channel=UC8NZiqKx6fsDT3AVcMiVFyA&autoplay=1
 
+proxies = {"http": None, "https": None}
+
 class BiliBiliLiveRecorder(BiliBiliLive):
-    def __init__(self, room_id, enable_inform = False, inform_url = '', check_interval = 300, saving_path = 'files', use_cookies = False, cookies_file = None, capture_danmaku = True, capture_from_youtube = False, youtube_channel_id = ""):
+    def __init__(self, room_id, enable_inform = False, inform_url = '', check_interval = 300, saving_path = 'files', use_cookies = False, cookies_file = None, cookies_sessdata='', capture_danmaku = True, capture_from_youtube = False, youtube_channel_id = ""):
         super().__init__(room_id)
         self.enable_inform = enable_inform
         self.inform_url = inform_url
@@ -27,12 +30,9 @@ class BiliBiliLiveRecorder(BiliBiliLive):
             try:
                 room_info = self.get_room_info()
                 if room_info['status']:
-                    self.inform(room_id=self.room_id,
-                                desp=room_info['roomname'])
-                    self.print(self.room_id, room_info['roomname'])
-                    break
+                    utils.print_log(self.room_id, room_info['roomname'])
                 else:
-                    self.print(self.room_id, '等待开播')
+                    utils.print_log(self.room_id, '等待开播')
             except Exception as e:
                 utils.print_log(self.room_id, f'Error: Failed to create directories: {self.saving_path}: {str(e)}\nPlease check if the path is writable and set to the proper permissions.')
                 return None
@@ -42,6 +42,7 @@ class BiliBiliLiveRecorder(BiliBiliLive):
             except Exception as e:
                 utils.print_log(self.room_id, f'Error when loading cookies: {str(e)}\nWarning:  Continuing without cookies!')
                 self.cookies = None
+        self.cookies_sessdata=cookies_sessdata
         self.capture_danmaku = capture_danmaku
         self.capture_from_youtube = capture_from_youtube
         self.youtube_channel_id = youtube_channel_id
@@ -92,15 +93,16 @@ class BiliBiliLiveRecorder(BiliBiliLive):
 
     def run(self):
         try:
-            while True:
+            while run_flag:
                 res = self.check()
                 if isinstance(res, list):
                     self.fname = utils.generate_filename(self.room_id,self.room_info['roomname'])
                     if self.capture_danmaku:
                         #self.dmlogger = dmxml.BLiveXMLlogger(self.room_id, uid=0)
                         #self.dmlogger.run(saving_path = os.path.join(self.saving_path, self.fname+'.xml'))
-                        self.lalogger = dmlar.BLiveLARlogger(self.room_id, uid=0)
-                        self.lalogger.run(saving_path = os.path.join(self.saving_path, self.fname+'.lar'))
+                        self.lalogger = dmlar.BLiveLARlogger(self.room_id, saving_path = os.path.join(self.saving_path, self.fname+'.lar'), sessdata=self.cookies_sessdata)
+                        self.danmaku_thread=threading.Thread(target=self.lalogger.loop_proc)
+                        self.danmaku_thread.start()
                     self.stream_rec_thread = threading.Thread(target = self.record, args = (res[0],))
                     self.stream_rec_thread.start()
                 if res:
@@ -110,6 +112,7 @@ class BiliBiliLiveRecorder(BiliBiliLive):
                             #self.dmlogger.terminate()
                             #del self.dmlogger
                             self.lalogger.terminate()
+                            self.danmaku_thread.join()
                             del self.lalogger
                         self.recording_lock.release()
                 else:
@@ -121,25 +124,26 @@ class BiliBiliLiveRecorder(BiliBiliLive):
                 #self.dmlogger.terminate()
                 #del self.dmlogger
                 self.lalogger.terminate()
+                self.danmaku_thread.join()
                 del self.lalogger
                 self.recording_lock.release()
             elif self.recording_lock.locked():
                 self.recording_lock.release()
 
-        while True:
-            try:
-                urls = self.check(interval=self.check_interval)
-                filename = utils.generate_filename(self.room_id)
-                utils.checkRecordDirExisted()
-                c_filename = os.path.join(os.getcwd(), 'files', filename)
-                self.record(urls[0], c_filename)
-                self.print(self.room_id, '录制完成' + c_filename)
-            except Exception as e:
-                self.print(self.room_id,
-                           'Error while checking or recording:' + str(e))
+#        while True:
+#            try:
+#                urls = self.check(interval=self.check_interval)
+#                filename = utils.generate_filename(self.room_id)
+#                utils.checkRecordDirExisted()
+#                c_filename = os.path.join(os.getcwd(), 'files', filename)
+#                self.record(urls[0], c_filename)
+#                self.print(self.room_id, '录制完成' + c_filename)
+#            except Exception as e:
+#                self.print(self.room_id,
+#                           'Error while checking or recording:' + str(e))
 
 def signal_handler(sig, frame):
-    glob_vars = frame.f_back.f_back.f_back.f_locals
+#    glob_vars = frame.f_back.f_back.f_back.f_locals
 #    glob_vars = frame
 #    while glob_vars is not None and glob_vars.f_locals is not None and 'recording_rooms' not in glob_vars.f_locals.keys():
 #        glob_vars = glob_vars.f_back
@@ -147,10 +151,15 @@ def signal_handler(sig, frame):
 #    if glob_vars is not None and glob_vars.f_locals is not None and 'recording_rooms' in glob_vars.f_locals.keys():
 #        glob_vars = glob_vars.f_locals
 #        print(glob_vars['recording_rooms'])
-    if 'recording_rooms' in glob_vars.keys():
-        for i in glob_vars['room_processors']:
-            i.terminate()
-            i.join()
+#    if 'recording_rooms' in glob_vars.keys():
+#        for i in glob_vars['room_processors']:
+#            i.terminate()
+#            i.join()
+    run_flag=0
+    time.sleep(1)
+    for i in room_processors:
+        i.terminate()
+        i.join()
     exit(0)
 #    else:
 #        time.sleep(1)
@@ -181,19 +190,23 @@ if __name__ == '__main__':
         room['saving_path'] if 'saving_path' in room.keys() else default['saving_path'],
         room['use_cookies'] if 'use_cookies' in room.keys() else default['use_cookies'],
         room['cookies_file'] if 'cookies_file' in room.keys() else default['cookies_file'],
+        room['cookies_sessdata'] if 'cookies_sessdata' in room.keys() else default['cookies_sessdata'],
         room['capture_danmaku'] if 'capture_danmaku' in room.keys() else default['capture_danmaku'],
         room['capture_from_youtube'] if 'capture_from_youtube' in room.keys() else default['capture_from_youtube'],
         room['youtube_channel_id'] if 'youtube_channel_id' in room.keys() else default['youtube_channel_id']
         ) for room in config['rooms']]
-    
+
+    global room_processors
+    global run_flag
     room_processors = [multiprocessing.Process(target=i.run) for i in recording_rooms]
+    run_flag=1
 
     for proc in room_processors:
         proc.start()
 
     time.sleep(2)
 
-    while True:
+    while run_flag:
         time.sleep(30)
         for i,proc in enumerate(room_processors):
             proc.join(0.1)
@@ -213,13 +226,13 @@ if __name__ == '__main__':
 #                proc.join()
 #                room_processors[i] = multiprocessing.Process(target=recording_rooms[i].run)
 #        time.sleep(300)
-        raise ValueError('请检查输入的命令是否正确 例如：python3 run.py 10086')
+#        raise ValueError('请检查输入的命令是否正确 例如：python3 run.py 10086')
 
-    mp = multiprocessing.Process
-    tasks = [
-        mp(target=BiliBiliLiveRecorder(room_id).run) for room_id in input_id
-    ]
-    for i in tasks:
-        i.start()
-    for i in tasks:
-        i.join()
+#    mp = multiprocessing.Process
+#    tasks = [
+#        mp(target=BiliBiliLiveRecorder(room_id).run) for room_id in input_id
+#    ]
+#    for i in tasks:
+#        i.start()
+#    for i in tasks:
+#        i.join()
