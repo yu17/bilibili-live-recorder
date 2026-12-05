@@ -1,3 +1,4 @@
+#!/bin/python3
 from Live import BiliBiliLive
 #import blivedm_xml_logger as dmxml
 import blivedm_lar_logger as dmlar

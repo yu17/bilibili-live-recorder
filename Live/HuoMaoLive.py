@@ -13,7 +13,7 @@ class HuoMaoLive(BaseLive):
         room_info = None
         for l in dom.split('\n'):
             if 'channelOneInfo' in l:
-                room_info = eval(l[l.index('{'):-2].replace('\/', '/').replace('null', '""'))
+                room_info = eval(l[l.index('{'):-2].replace('\\/', '/').replace('null', '""'))
         room_name = room_info['channel']
         host_name = room_info['nickname']
         video_id = room_info['stream']
@@ -37,7 +37,7 @@ class HuoMaoLive(BaseLive):
         room_info = None
         for l in dom.split('\n'):
             if 'channelOneInfo' in l:
-                room_info = eval(l[l.index('{'):-2].replace('\/', '/').replace('null', '""'))
+                room_info = eval(l[l.index('{'):-2].replace('\\/', '/').replace('null', '""'))
         video_id = room_info['stream']
         url = 'https://www.huomao.com/swf/live_data'
         data = self.common_request('POST', url, data={
