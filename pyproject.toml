@@ -1,0 +1,30 @@
+[project]
+name = "bilibili-live-recorder"
+version = "0.2.0"
+description = "Record Bilibili live streams and their danmaku"
+readme = "README.md"
+requires-python = ">=3.11"
+dependencies = [
+    "aiohttp>=3.9",
+    "blivedm",
+    "browser-cookie3>=0.20",
+]
+
+[dependency-groups]
+dev = ["pytest>=8"]
+# Only LAR_analysis.py needs these: uv run --group analysis LAR_analysis.py ...
+analysis = ["matplotlib", "numpy"]
+
+[tool.uv]
+# This is an application run from its checkout (uv run run.py), not an installable package.
+package = false
+# blivedm pins aiohttp~=3.9.0, Brotli~=1.1.0 and yarl~=1.9.3. Those releases predate
+# Python 3.13 and ship no wheels for it; blivedm runs fine on current ones.
+override-dependencies = ["aiohttp>=3.9", "Brotli>=1.1", "yarl>=1.9.3"]
+
+[tool.uv.sources]
+blivedm = { path = "blivedm", editable = true }
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+pythonpath = ["."]

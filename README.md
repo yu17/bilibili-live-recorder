@@ -2,65 +2,135 @@
 
 Forked from [zachMelody/bilibili-live-recorder](https://github.com/zachMelody/bilibili-live-recorder).
 
-This is a live stream recorder for Bilibili Live (live.bilibili.com). Supports recording from multiple streamers simultaneously, danmaku recoding, and using cookies.
+A live stream recorder for Bilibili Live (live.bilibili.com). It watches any number of rooms, and when one goes live it saves the FLV stream and the danmaku (plus gifts, guards and SuperChats) side by side.
 
-[B站](https://bilibili.com)直播录播姬。支持在未开播时监听房间，并在开播时自动开始录制。支持源视频流录制，弹幕录制。支持使用cookies。支持多房间同时监听/录制，并且每个房间的录制设定可以独立进行配置。
+[B站](https://bilibili.com)直播录播姬。支持在未开播时监听房间，并在开播时自动开始录制。支持源视频流录制、弹幕录制，支持多房间同时监听/录制，每个房间的录制设定可以独立配置。登录信息默认直接从本机的 Chromium / Chrome 浏览器读取。
 
-从[zachMelody/bilibili-live-recorder](https://github.com/zachMelody/bilibili-live-recorder)fork而来。重写了主程序`run.py`，添加了弹幕录制和使用cookies的功能，并且移除了python配置文件，改用json格式的配置文件。
+从[zachMelody/bilibili-live-recorder](https://github.com/zachMelody/bilibili-live-recorder)fork而来，之后整个程序基于`asyncio`重写：单进程，每个房间一个协程。
 
-## 用法/Usage:
+## 用法/Usage
 
-### 安装/Setup:
+### 安装/Setup
+
+依赖和虚拟环境由[uv](https://docs.astral.sh/uv/)管理，需要 Python 3.11 或更新版本。
+
 ```
 git clone --recurse-submodules git@github.com:yu17/bilibili-live-recorder.git
-pip install -r requirements.txt
+cd bilibili-live-recorder
+uv sync
 cp config.example.json config.json
 ```
-弹幕录制所用的[blivedm](https://github.com/yu17/blivedm)以git submodule的形式引入。如果clone时没有带`--recurse-submodules`，请在仓库目录下运行`git submodule update --init`。
 
-`config.json`不纳入版本管理（其中可能包含cookies），请从`config.example.json`复制一份后再修改。
+连接弹幕服务器所用的[blivedm](https://github.com/yu17/blivedm)以 git submodule 的形式引入。如果 clone 时没有带`--recurse-submodules`，请先运行`git submodule update --init`再`uv sync`。
 
-### 运行程序:
+`config.json`不纳入版本管理，请从`config.example.json`复制一份后再修改。
+
+### 运行程序
+
 ```
-python run.py [-c <CONFIG_FILE>]
+uv run run.py [-c <CONFIG_FILE>] [--sessdata-fallback] [--no-browser-cookies] [-v]
 ```
-默认情况下会尝试读取同目录下的`config.json`作为配置文件。使用`-c`以读取指定的配置文件。
 
-### 配置文件设置:
-基本的配置格式可直接参考`config.example.json`中的样例。Root下有两个object，分别是`default`和`rooms`。`default`中的设置是每个房间的默认录制设定，如果没有对房间作额外设定，就会使用这些设置。具体可以配置的设置如下:
-| Object | Type | Explanation | 
-|--------|------|-------|
-|`check_interval`| integer | 每隔多少时间查询一次房间的开播状态。（单位：秒）</br>（这也决定了最坏情况下会错过多长的直播开头，但不建议设置短于60秒，以免在开播时影响录制进程。） |
-|`saving_path`| string | 录像及弹幕的保存路径，相对或绝对路径均可。路径不存在时会自动创建。 |
-|`use_cookies`| boolean | 是否使用cookies文件。详见下文。 |
-|`cookies_file`| string | 若使用cookies文件，填入cookies文件的路径。 |
-|`cookies_sessdata`| string | 连接弹幕服务器时使用的`SESSDATA` cookie值。留空也可以录制弹幕，但弹幕的用户名会被打码，UID会变成0。 |
-|`capture_danmaku`| boolean | 是否录制弹幕。 |
-|`capture_from_youtube`| boolean | 保留字段，目前未实现。 |
-|`youtube_channel_id`| string | 保留字段，目前未实现。 |
+| 参数 | 说明 |
+|------|------|
+|`-c`, `--config`| 配置文件路径，默认读取当前目录下的`config.json`。 |
+|`--sessdata-fallback`| 浏览器里找不到登录信息时，改用配置文件中的`cookies_sessdata`。不加这个参数时`cookies_sessdata`不会被使用。 |
+|`--no-browser-cookies`| 不读取浏览器的登录信息。 |
+|`-v`, `--verbose`| 输出调试日志。 |
 
-注意，不使用的设置可以填空字符串`""`，但不要从配置文件里删除这项设置。
+按`Ctrl-C`（或发送`SIGTERM`）退出。程序会先把正在录制的文件写完整再结束；再按一次`Ctrl-C`则立即退出。
 
-`rooms`是一个`list`，罗列每个你想要监听/录制的房间。每个房间需设置房间号:
-| Object | Type | Explanation | 
-|--------|------|-------|
-|`room_id  `| integer | (必填)直播间号，短号或原房间号均可。 |
+### 配置文件设置
 
-除此之外，`default`中的设置均可选填，以对不同房间做不同设置。没有填的设置会自动使用`default`中的值。
+基本的配置格式可直接参考`config.example.json`。Root 下有两个 object，分别是`default`和`rooms`。`default`中的设置是每个房间的默认录制设定，没有对房间作额外设定时就使用这些设置。所有设置都可以省略，省略时使用下表中的默认值。
 
-### 关于cookies:
-cookies的作用是保留登录信息。简单解释，不使用cookies录制就类似于不登录B站帐号的情况下直接看直播，而使用了就相当于登录了。
+| Object | Type | Default | Explanation |
+|--------|------|---------|-------------|
+|`check_interval`| number | `300` | 每隔多少秒查询一次房间的开播状态。实际间隔会有±10%的随机浮动。开启弹幕录制时，开播通知会让程序立即检查，不必等到下一次查询；关闭弹幕录制时，这个数值决定了最坏情况下会错过多长的直播开头。不建议设置短于60秒。 |
+|`saving_path`| string | `"files"` | 录像及弹幕的保存路径，相对或绝对路径均可。路径不存在时会自动创建。 |
+|`capture_danmaku`| boolean | `true` | 是否录制弹幕。 |
+|`use_cookies`| boolean | `false` | 是否为这个房间使用指定的 cookies 文件。详见下文。 |
+|`cookies_file`| string | `""` | cookies 文件（Netscape `cookies.txt` 格式）的路径。 |
+|`cookies_sessdata`| string | `""` | 手动填写的`SESSDATA` cookie 值。只在启动时加了`--sessdata-fallback`且浏览器中没有登录信息时使用。 |
 
-一般情况下，录制直播是不需要cookies的。目前B站对路人观看直播的画质没有限制。同时，即使用了cookies，这个程序也不会帮你领瓜子或者赚小心心。所以一般使用的话不必费心，使用设置为`false`，然后路径留空即可。
+`rooms`是一个 list，罗列每个想要监听/录制的房间。每个房间必须设置`room_id`（整数，短号或原房间号均可），其余设置均可选填，用来覆盖`default`中的值。
 
-不过有一个例外。B站最近开始有付费收看的直播了，比如某vup的粉丝见面会和某vup的演唱会。这种情况下就需要cookies了，否则获取不到直播地址。
+旧版配置文件里的`enable_inform`、`inform_url`、`capture_from_youtube`、`youtube_channel_id`不再有任何作用，留着也不会报错。
 
-关于如何从浏览器中获得你的登录cookies并保存为txt文件，请自行谷歌/百度。chrome用户可以去扩展商店搜索cookies，有一些很方便的插件可以一键导出/复制cookies。
+### 关于登录信息 (cookies)
 
-### 关于弹幕录制及其格式:
+现在是否登录会直接影响录制结果：
 
-使用了[blivedm](https://github.com/yu17/blivedm)连接B站直播弹幕的websocket接口。
+- **画质**：B站对未登录用户限制画质。即使直播间提供原画，未登录时也只能拿到超清（720p 左右）的流。程序每次开始录制时都会在日志里写明实际取得的画质，被限制时会给出警告。
+- **弹幕**：未登录时收到的弹幕用户名会被打码，UID 为 0。
+- **付费直播**：需要已购买的账号才能获取直播地址。
 
-录制弹幕的最终目的是能够在离线状态播放的同时显示弹幕。出于这一考虑，弹幕的保存格式与B站一般视频的弹幕XML文件格式基本兼容。换言之，你可以用[m13253/danmaku2ass](https://github.com/m13253/danmaku2ass)或其他类似工具将录制下来的弹幕转换为`ass`格式的字幕，这样播放时直接载入该字幕，就能实现有弹幕的直播回放。
+每个房间的登录信息按以下顺序查找，使用第一个找到的：
 
-目前仅完全支持普通弹幕（滚动/顶部/底部，彩色），部分支持SC（显示发送人、金额、弹幕内容，但显示时间与一般的顶部弹幕相同），不支持送礼等其他特殊事件。这是受限于[m13253/danmaku2ass](https://github.com/m13253/danmaku2ass)的功能，因此短时间不太能改进。未来可能考虑fork一下[danmaku2ass](https://github.com/yu17/danmaku2ass)，以添加直播特殊弹幕的支持。
+1. 该房间配置的 cookies 文件（`use_cookies`为`true`时）。
+2. **本机浏览器**（默认方式）：依次检查`~/.config/chromium`和`~/.config/google-chrome`下的所有用户配置（`Default`、`Profile N`），使用第一个已登录B站的配置。只读取`bilibili.com`的 cookies。浏览器会自己更新 cookies，所以不需要手动维护；程序每次开始录制前会重新读取（最多缓存30分钟）。
+3. 配置文件中的`cookies_sessdata`，仅当启动时加了`--sessdata-fallback`。手动复制的`SESSDATA`会在不知不觉中过期，所以只作为备用。
+4. 都没有时以未登录状态运行。
+
+API 请求、弹幕连接使用同一份登录信息。日志中的`登录信息: ...`一行会说明当前用的是哪个来源。
+
+注意：浏览器的 cookies 是加密保存的，密钥存放在桌面环境的密钥环（GNOME Keyring / KWallet）里。因此读取浏览器登录信息需要在能访问密钥环的桌面会话中运行程序。通过纯 SSH 或 systemd 服务运行时通常读不到，此时请使用 cookies 文件或`--sessdata-fallback`。
+
+### 录制行为
+
+- 每次与直播流服务器的连接对应一个文件，文件名为`<年月日_时分>_<房间号>_<直播间标题>.flv`。连接中断（主播断流、网络问题等）后如果房间仍在直播，会新开一个文件继续录制；同一分钟内的第二个文件会加上`_2`后缀。已有的文件不会被追加或覆盖。
+- 直播流超过30秒没有任何数据时视为中断，结束当前文件并重新检查房间状态。
+- 轮播（主播下播后循环播放的录像）不会被录制。
+- 流地址优先通过`getRoomPlayInfo`接口获取，失败时退回旧的`playUrl`接口；接口返回的多个 CDN 地址会依次尝试。
+- 某个房间出错不影响其它房间，出错的房间会在等待一段时间后自动重新开始监听。
+
+### 关于请求频率
+
+程序对B站的请求是有意放慢的：所有房间共用一个限速器，任意两次 API 请求之间间隔 1.5–4 秒的随机时间；多个房间启动时相互错开几秒；查询间隔带随机浮动；出错后的重试间隔从10秒起逐次加倍，最长5分钟；弹幕连接断开后的重连同样逐步放慢。请不要把`check_interval`设得很短。
+
+### 关于弹幕录制及其格式
+
+使用[blivedm](https://github.com/yu17/blivedm)连接B站直播弹幕的 websocket 接口。开启弹幕录制的房间会在程序运行期间一直保持弹幕连接，但只有在录制期间收到的内容才会写入文件。
+
+弹幕保存为与录像同名的`.lar`文件（Live Activity Record）。每行一条记录：
+
+```
+[<毫秒时间戳>][<类型>](<元数据>)<内容>
+```
+
+元数据的第一项总是相对于录像开始的秒数，用它可以把记录与录像对齐。
+
+| 类型 | 格式 |
+|------|------|
+|`POP`| `(rel)人气值` |
+|`DANMAKU`| `(rel,mode,font_size,color,msg_type)<uid,"用户名",用户等级,等级颜色,等级排名,舰队类型,房管,月费老爷,年费老爷,urank,用户名颜色><勋章名,勋章等级,勋章房间号,"勋章主播名",勋章颜色,特殊勋章>弹幕内容` |
+|`GIFT`| `(rel,礼物名,礼物id,礼物类型,数量,动作,单价)<uid,"用户名",舰队等级>瓜子类型,瓜子总数` |
+|`GUARD`| `(rel,礼物名,礼物id,数量,价格)<uid,"用户名",舰队等级>开始时间,结束时间` |
+|`SUPERCHAT`| `(rel,礼物名,礼物id,背景色,价格背景色,开始时间,结束时间,持续秒数,价格)<uid,"用户名",用户等级,舰队等级>留言内容` |
+
+文本内容中的`&`、`<`、`>`以 XML 转义形式保存。每个文件的第一条记录固定是`rel`为 0 的`POP`记录。
+
+`LAR_analysis.py`可以读取`.lar`文件并生成弹幕/礼物/SC 随时间变化的统计图。它额外依赖 matplotlib 和 numpy：
+
+```
+uv run --group analysis LAR_analysis.py [public] [sensitive] [text] [concatenate] <LAR_FILE>...
+```
+
+## 开发/Development
+
+```
+uv run --group analysis pytest
+```
+
+测试全部在本地进行（`tests/fake_bilibili.py`模拟了B站的 API 和直播流服务器），不会向B站发送任何请求。
+
+| 文件 | 内容 |
+|------|------|
+|`run.py`| 启动入口。 |
+|`recorder/app.py`| 命令行参数、信号处理，为每个房间启动一个协程。 |
+|`recorder/room.py`| 单个房间的全部逻辑：查询状态、录制直播流、管理弹幕连接。 |
+|`recorder/api.py`| 用到的所有B站 HTTP 接口及其参数、返回字段的说明，以及请求限速器。 |
+|`recorder/cookies.py`| 登录信息的来源与查找顺序。 |
+|`recorder/lar.py`| `.lar`文件格式，以及把 blivedm 的消息写入文件的 handler。 |
+|`recorder/config.py`| 配置文件的读取与校验。 |
+|`blivedm/`| 弹幕库（git submodule）。 |

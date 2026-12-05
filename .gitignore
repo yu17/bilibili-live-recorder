@@ -5,3 +5,7 @@ __pycache__
 *.mkv
 config.json
 cookies.txt
+.venv/
+.pytest_cache/
+files/
+*.lar

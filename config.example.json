@@ -2,19 +2,18 @@
 	"default":{
 		"check_interval": 300,
 		"saving_path": "files",
+		"capture_danmaku": true,
 		"use_cookies": false,
 		"cookies_file": "",
-		"cookies_sessdata": "",
-		"capture_danmaku": true,
-		"capture_from_youtube": false,
-		"youtube_channel_id": ""
+		"cookies_sessdata": ""
 	},
 	"rooms":[
 		{
 			"room_id": 354185
 		},
 		{
-			"room_id": 36
+			"room_id": 36,
+			"check_interval": 600
 		}
 	]
 }
