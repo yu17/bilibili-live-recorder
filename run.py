@@ -19,24 +19,17 @@ urllib3.disable_warnings()
 proxies = {"http": None, "https": None}
 
 class BiliBiliLiveRecorder(BiliBiliLive):
-    def __init__(self, room_id, enable_inform = False, inform_url = '', check_interval = 300, saving_path = 'files', use_cookies = False, cookies_file = None, cookies_sessdata='', capture_danmaku = True, capture_from_youtube = False, youtube_channel_id = ""):
+    def __init__(self, room_id, check_interval = 300, saving_path = 'files', use_cookies = False, cookies_file = None, cookies_sessdata='', capture_danmaku = True, capture_from_youtube = False, youtube_channel_id = ""):
         super().__init__(room_id)
-        self.enable_inform = enable_inform
-        self.inform_url = inform_url
-        self.last_inform = 0
         self.check_interval = check_interval
         self.saving_path = saving_path if os.path.isabs(saving_path) else os.path.join(os.getcwd(), saving_path)
-        if not os.path.exists(saving_path):
+        if not os.path.isdir(self.saving_path):
             utils.print_log(self.room_id, f'Warning: The saving path does not exist! Creating directories: {self.saving_path}')
             try:
-                room_info = self.get_room_info()
-                if room_info['status']:
-                    utils.print_log(self.room_id, room_info['roomname'])
-                else:
-                    utils.print_log(self.room_id, '等待开播')
+                os.makedirs(self.saving_path, exist_ok=True)
             except Exception as e:
                 utils.print_log(self.room_id, f'Error: Failed to create directories: {self.saving_path}: {str(e)}\nPlease check if the path is writable and set to the proper permissions.')
-                return None
+                raise
         if use_cookies:
             try:
                 self.load_cookies(cookies_file)
@@ -57,11 +50,6 @@ class BiliBiliLiveRecorder(BiliBiliLive):
                 if self.recording_lock.locked():
                     return True
                 else:
-                    # Calls inform only when it is enabled and no inform was sent in the last 100 secs
-                    # This prevents unexpectedly spamming the infrom service in edge cases, for example, when the streamer had a bad network connnection or the streamer didn't turn off live after disconnection.
-                    if self.enable_inform and time.time()-self.last_inform>100:
-                        utils.inform(self.room_id, self.room_info['roomname'], self.inform_url)
-                        self.last_inform = time.time()
                     return self.get_live_urls()
             else:
                 utils.print_log(self.room_id, '等待开播')
@@ -185,8 +173,6 @@ if __name__ == '__main__':
 
     recording_rooms = [BiliBiliLiveRecorder(
         room['room_id'],
-        room['enable_inform'] if 'enable_inform' in room.keys() else default['enable_inform'],
-        room['inform_url'] if 'inform_url' in room.keys() else default['inform_url'],
         room['check_interval'] if 'check_interval' in room.keys() else default['check_interval'],
         room['saving_path'] if 'saving_path' in room.keys() else default['saving_path'],
         room['use_cookies'] if 'use_cookies' in room.keys() else default['use_cookies'],
