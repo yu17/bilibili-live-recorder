@@ -28,15 +28,18 @@ cp config.example.json config.json
 ### 运行程序
 
 ```
-uv run run.py [-c <CONFIG_FILE>] [--sessdata-fallback] [--no-browser-cookies] [-v]
+uv run run.py [-c <CONFIG_FILE>] [--cookies-browser] [--cookies-file] [--cookies-sessdata] [-v]
 ```
 
 | 参数 | 说明 |
 |------|------|
 |`-c`, `--config`| 配置文件路径，默认读取当前目录下的`config.json`。 |
-|`--sessdata-fallback`| 浏览器里找不到登录信息时，改用配置文件中的`cookies_sessdata`。不加这个参数时`cookies_sessdata`不会被使用。 |
-|`--no-browser-cookies`| 不读取浏览器的登录信息。 |
+|`--cookies-browser`| 只使用本机浏览器（Chromium / Chrome）中的登录信息。 |
+|`--cookies-file`| 只使用配置文件中`cookies_file`指定的 cookies 文件。 |
+|`--cookies-sessdata`| 只使用配置文件中的`cookies_sessdata`。 |
 |`-v`, `--verbose`| 输出调试日志。 |
+
+三个`--cookies-*`参数都不加时，三种来源会按 浏览器、cookies 文件、SESSDATA 的顺序依次尝试。加了其中一个或几个时，只在选中的来源里查找（多个参数的先后顺序无所谓），详见下文“关于登录信息”。
 
 按`Ctrl-C`（或发送`SIGTERM`）退出。程序会先把正在录制的文件写完整再结束；再按一次`Ctrl-C`则立即退出。
 
@@ -49,13 +52,12 @@ uv run run.py [-c <CONFIG_FILE>] [--sessdata-fallback] [--no-browser-cookies] [-
 |`check_interval`| number | `300` | 每隔多少秒查询一次房间的开播状态。实际间隔会有±10%的随机浮动。开启弹幕录制时，开播通知会让程序立即检查，不必等到下一次查询；关闭弹幕录制时，这个数值决定了最坏情况下会错过多长的直播开头。不建议设置短于60秒。 |
 |`saving_path`| string | `"files"` | 录像及弹幕的保存路径，相对或绝对路径均可。路径不存在时会自动创建。 |
 |`capture_danmaku`| boolean | `true` | 是否录制弹幕。 |
-|`use_cookies`| boolean | `false` | 是否为这个房间使用指定的 cookies 文件。详见下文。 |
-|`cookies_file`| string | `""` | cookies 文件（Netscape `cookies.txt` 格式）的路径。 |
-|`cookies_sessdata`| string | `""` | 手动填写的`SESSDATA` cookie 值。只在启动时加了`--sessdata-fallback`且浏览器中没有登录信息时使用。 |
+|`cookies_file`| string | `""` | cookies 文件（Netscape `cookies.txt` 格式）的路径。留空表示不使用。 |
+|`cookies_sessdata`| string | `""` | 手动填写的`SESSDATA` cookie 值。留空表示不使用。 |
 
 `rooms`是一个 list，罗列每个想要监听/录制的房间。每个房间必须设置`room_id`（整数，短号或原房间号均可），其余设置均可选填，用来覆盖`default`中的值。
 
-旧版配置文件里的`enable_inform`、`inform_url`、`capture_from_youtube`、`youtube_channel_id`不再有任何作用，留着也不会报错。
+旧版配置文件里的`use_cookies`、`enable_inform`、`inform_url`、`capture_from_youtube`、`youtube_channel_id`不再有任何作用，留着也不会报错。其中`use_cookies`已经取消：只要填写了`cookies_file`或`cookies_sessdata`，程序就会把它们纳入查找。
 
 ### 关于登录信息 (cookies)
 
@@ -65,16 +67,18 @@ uv run run.py [-c <CONFIG_FILE>] [--sessdata-fallback] [--no-browser-cookies] [-
 - **弹幕**：未登录时收到的弹幕用户名会被打码，UID 为 0。
 - **付费直播**：需要已购买的账号才能获取直播地址。
 
-每个房间的登录信息按以下顺序查找，使用第一个找到的：
+每个房间的登录信息按以下顺序查找，使用第一个找到有效登录（`SESSDATA` cookie）的来源：
 
-1. 该房间配置的 cookies 文件（`use_cookies`为`true`时）。
-2. **本机浏览器**（默认方式）：依次检查`~/.config/chromium`和`~/.config/google-chrome`下的所有用户配置（`Default`、`Profile N`），使用第一个已登录B站的配置。只读取`bilibili.com`的 cookies。浏览器会自己更新 cookies，所以不需要手动维护；程序每次开始录制前会重新读取（最多缓存30分钟）。
-3. 配置文件中的`cookies_sessdata`，仅当启动时加了`--sessdata-fallback`。手动复制的`SESSDATA`会在不知不觉中过期，所以只作为备用。
+1. **本机浏览器**：依次检查`~/.config/chromium`和`~/.config/google-chrome`下的所有用户配置（`Default`、`Profile N`），使用第一个已登录B站的配置。只读取`bilibili.com`的 cookies。浏览器会自己更新 cookies，所以不需要手动维护；程序每次开始录制前会重新读取（最多缓存30分钟）。
+2. **cookies 文件**：该房间的`cookies_file`。文件不存在、读取失败或其中没有未过期的`SESSDATA`时跳过。
+3. **SESSDATA**：该房间的`cookies_sessdata`。手动复制的`SESSDATA`会在不知不觉中过期，所以排在最后。
 4. 都没有时以未登录状态运行。
+
+启动时可以用`--cookies-browser`、`--cookies-file`、`--cookies-sessdata`限定来源：加了哪些参数，就只在哪些来源里查找，其余的即使配置了也不会使用。选中多个时，它们之间仍按上面的顺序尝试。选中的来源里找不到登录信息时，程序会给出警告并以未登录状态运行，不会退回到没有选中的来源。
 
 API 请求、弹幕连接使用同一份登录信息。日志中的`登录信息: ...`一行会说明当前用的是哪个来源。
 
-注意：浏览器的 cookies 是加密保存的，密钥存放在桌面环境的密钥环（GNOME Keyring / KWallet）里。因此读取浏览器登录信息需要在能访问密钥环的桌面会话中运行程序。通过纯 SSH 或 systemd 服务运行时通常读不到，此时请使用 cookies 文件或`--sessdata-fallback`。
+注意：浏览器的 cookies 是加密保存的，密钥存放在桌面环境的密钥环（GNOME Keyring / KWallet）里。因此读取浏览器登录信息需要在能访问密钥环的桌面会话中运行程序。通过纯 SSH 或 systemd 服务运行时通常读不到，此时浏览器这一步会被跳过，请配置`cookies_file`或`cookies_sessdata`。
 
 ### 录制行为
 

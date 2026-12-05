@@ -3,13 +3,16 @@
 A login matters twice: without one the stream is capped below 原画, and danmaku
 arrive with masked user names and a UID of 0. Sources, in the order tried:
 
-1. The room's own cookie file, if ``use_cookies`` is set in the config.
-2. The local browser: every Chromium and Chrome profile is checked for a
-   Bilibili login, and the first one found is used. This is the default, since
-   the browser keeps its cookies fresh by itself.
-3. ``cookies_sessdata`` from the config, but only when the recorder was started
-   with ``--sessdata-fallback``. A hand-copied SESSDATA expires silently.
-4. Nothing: the recorder runs anonymously.
+1. ``browser``: every Chromium profile, then every Chrome profile, is checked
+   for a Bilibili login and the first one found is used. The browser keeps its
+   cookies fresh by itself, so this needs no maintenance.
+2. ``file``: the cookie file named by ``cookies_file`` in the config.
+3. ``sessdata``: ``cookies_sessdata`` from the config. A hand-copied SESSDATA
+   expires silently, hence last.
+
+The first source that yields a login (a ``SESSDATA`` cookie) wins; with none the
+recorder runs anonymously. The ``--cookies-browser``, ``--cookies-file`` and
+``--cookies-sessdata`` flags restrict the search to the sources named.
 
 Reading a browser's cookies needs the key the browser stored in the desktop
 keyring (GNOME Keyring or KWallet), so it only works in a session where that
@@ -115,21 +118,38 @@ def sessdata_cookie(value: str) -> http.cookies.SimpleCookie:
     return cookies
 
 
-class CookieSource:
-    """Resolves the cookies for a room. The browser lookup is shared by all rooms and cached."""
+SOURCES = ('browser', 'file', 'sessdata')
+"""All cookie sources, in the order they are tried."""
 
-    def __init__(self, use_browser: bool = True, sessdata_fallback: bool = False, max_age: float = 1800):
-        self.use_browser = use_browser
-        self.sessdata_fallback = sessdata_fallback
+
+class CookieSource:
+    """Resolves the cookies for a room. The browser lookup is shared by all rooms and cached.
+
+    :param sources: the sources to consider. ``None`` means all of them, quietly
+        skipping those a room has no setting for. Naming sources explicitly (the
+        command line flags do) also makes it worth a warning when one of them
+        turns out not to be configured.
+    """
+
+    def __init__(self, sources=None, max_age: float = 1800):
+        unknown = set(sources or ()) - set(SOURCES)
+        if unknown:
+            raise ValueError(f'unknown cookie source: {sorted(unknown)}')
+        self.explicit = bool(sources)
+        self.sources = tuple(s for s in SOURCES if not sources or s in sources)
         self.max_age = max_age
         self._lock = asyncio.Lock()
         self._browser_result = None
         self._browser_checked_at: Optional[float] = None
-        self._hinted_about_flag = False
+        self._warned = set()
+
+    def _warn_once(self, message: str, *args):
+        """These lookups repeat before every recording; say each thing only once."""
+        if (message, args) not in self._warned:
+            self._warned.add((message, args))
+            logger.warning(message, *args)
 
     async def _browser_cookies(self):
-        if not self.use_browser:
-            return None
         async with self._lock:
             now = time.monotonic()
             if self._browser_checked_at is None or now - self._browser_checked_at >= self.max_age:
@@ -143,25 +163,39 @@ class CookieSource:
 
     async def for_room(self, cfg):
         """``(cookies, description of the source)``. The cookies are empty when running anonymously."""
-        if cfg.use_cookies:
-            try:
-                cookies = load_cookie_file(cfg.cookies_file)
-                if cookies:
-                    return cookies, f'cookies文件 {cfg.cookies_file}'
-                logger.warning('cookies文件 %s 中没有可用的 bilibili.com cookies', cfg.cookies_file)
-            except Exception as e:
-                logger.warning('读取cookies文件 %s 失败: %s', cfg.cookies_file, e)
-
-        browser = await self._browser_cookies()
-        if browser is not None:
-            cookies, label = browser
-            return cookies, f'浏览器 {label}'
-
-        if cfg.cookies_sessdata:
-            if self.sessdata_fallback:
-                return sessdata_cookie(cfg.cookies_sessdata), '配置文件中的 SESSDATA'
-            if not self._hinted_about_flag:
-                self._hinted_about_flag = True
-                logger.warning('没有找到浏览器登录信息。配置文件中的 cookies_sessdata 只在加上 --sessdata-fallback 时才会使用。')
-
+        for source in self.sources:
+            found = await getattr(self, f'_from_{source}')(cfg)
+            if found is not None:
+                return found
         return http.cookies.SimpleCookie(), '未登录'
+
+    async def _from_browser(self, cfg):
+        browser = await self._browser_cookies()
+        if browser is None:
+            if self.explicit:
+                self._warn_once('没有在 Chromium / Chrome 中找到B站的登录信息')
+            return None
+        cookies, label = browser
+        return cookies, f'浏览器 {label}'
+
+    async def _from_file(self, cfg):
+        if not cfg.cookies_file:
+            if self.explicit:
+                self._warn_once('直播间 %s 没有配置 cookies_file', cfg.room_id)
+            return None
+        try:
+            cookies = load_cookie_file(cfg.cookies_file)
+        except Exception as e:
+            self._warn_once('读取cookies文件 %s 失败: %s', cfg.cookies_file, str(e))
+            return None
+        if LOGIN_COOKIE not in cookies:
+            self._warn_once('cookies文件 %s 中没有有效的登录信息（SESSDATA 缺失或已过期）', cfg.cookies_file)
+            return None
+        return cookies, f'cookies文件 {cfg.cookies_file}'
+
+    async def _from_sessdata(self, cfg):
+        if not cfg.cookies_sessdata:
+            if self.explicit:
+                self._warn_once('直播间 %s 没有配置 cookies_sessdata', cfg.room_id)
+            return None
+        return sessdata_cookie(cfg.cookies_sessdata), '配置文件中的 SESSDATA'

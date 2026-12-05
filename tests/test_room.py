@@ -28,7 +28,7 @@ FAST = Timings(
 def make_recorder(fake, saving_path, check_interval=0.1):
     cfg = RoomConfig(room_id=SHORT_ID, check_interval=check_interval, saving_path=str(saving_path),
                      capture_danmaku=False)
-    return RoomRecorder(cfg, bili.Pacer(0, 0), CookieSource(use_browser=False), FAST, fake.base_url)
+    return RoomRecorder(cfg, bili.Pacer(0, 0), CookieSource(['sessdata']), FAST, fake.base_url)
 
 
 async def wait_for(condition, timeout=5):

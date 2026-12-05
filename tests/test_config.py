@@ -18,13 +18,13 @@ def test_settings_are_optional_and_relative_paths_resolve_against_the_working_di
     (room,) = parse_config({'rooms': [{'room_id': 5}]})
     assert room.check_interval == 300
     assert room.saving_path == os.path.join(os.getcwd(), 'files')
-    assert room.capture_danmaku is True and room.use_cookies is False
+    assert room.capture_danmaku is True and room.cookies_file == ''
 
 
 def test_config_files_from_older_versions_still_load():
-    # enable_inform / inform_url were removed, the youtube keys were never implemented.
+    # enable_inform / inform_url / use_cookies were removed, the youtube keys were never implemented.
     (room,) = parse_config({
-        'default': {'enable_inform': False, 'inform_url': '', 'capture_from_youtube': False,
+        'default': {'enable_inform': False, 'inform_url': '', 'use_cookies': True, 'capture_from_youtube': False,
                     'youtube_channel_id': '', 'cookies_sessdata': 'abc'},
         'rooms': [{'room_id': 5}],
     })

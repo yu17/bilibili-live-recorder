@@ -3,7 +3,6 @@
 		"check_interval": 300,
 		"saving_path": "files",
 		"capture_danmaku": true,
-		"use_cookies": false,
 		"cookies_file": "",
 		"cookies_sessdata": ""
 	},

@@ -3,7 +3,10 @@ import http.cookiejar
 import http.cookies
 import time
 
+import pytest
+
 from recorder import cookies
+from recorder.app import build_parser
 from recorder.config import RoomConfig
 
 
@@ -58,60 +61,123 @@ def resolve(source, **settings):
     return asyncio.run(source.for_room(cfg))
 
 
-def test_sessdata_from_the_config_needs_the_flag():
-    jar, description = resolve(cookies.CookieSource(use_browser=False), cookies_sessdata='manual')
-    assert not jar and description == '未登录'
-
-    jar, description = resolve(
-        cookies.CookieSource(use_browser=False, sessdata_fallback=True), cookies_sessdata='manual'
-    )
-    assert jar['SESSDATA'].value == 'manual' and 'SESSDATA' in description
-
-
-def test_browser_login_wins_over_sessdata_and_is_looked_up_once(monkeypatch):
-    calls = []
-
-    def fake_browser(config_home=None):
-        calls.append(1)
-        return cookies.sessdata_cookie('from-browser'), 'Chromium (Default)'
-
-    monkeypatch.setattr(cookies, 'load_browser_cookies', fake_browser)
-    source = cookies.CookieSource(sessdata_fallback=True)
-
-    async def two_rooms():
-        return [await source.for_room(RoomConfig(room_id=n, cookies_sessdata='manual')) for n in (1, 2)]
-
-    for jar, description in asyncio.run(two_rooms()):
-        assert jar['SESSDATA'].value == 'from-browser' and 'Chromium (Default)' in description
-    assert calls == [1]
-
-
-def test_sessdata_is_the_fallback_when_no_browser_is_logged_in(monkeypatch):
-    monkeypatch.setattr(cookies, 'load_browser_cookies', lambda config_home=None: None)
-    jar, _ = resolve(cookies.CookieSource(sessdata_fallback=True), cookies_sessdata='manual')
-    assert jar['SESSDATA'].value == 'manual'
-
-
-def test_a_rooms_own_cookie_file_wins(tmp_path, monkeypatch):
-    monkeypatch.setattr(
-        cookies, 'load_browser_cookies',
-        lambda config_home=None: (cookies.sessdata_cookie('from-browser'), 'Chromium (Default)'),
-    )
-    path = tmp_path / 'cookies.txt'
+def write_cookie_file(path, value='from-file', name='SESSDATA'):
     expires = int(time.time()) + 3600
     path.write_text(
         '# Netscape HTTP Cookie File\n'
-        f'.bilibili.com\tTRUE\t/\tTRUE\t{expires}\tSESSDATA\tfrom-file\n'
+        f'.bilibili.com\tTRUE\t/\tTRUE\t{expires}\t{name}\t{value}\n'
         f'.example.org\tTRUE\t/\tFALSE\t{expires}\tunrelated\tx\n'
     )
-    jar, description = resolve(cookies.CookieSource(), use_cookies=True, cookies_file=str(path))
+    return str(path)
+
+
+@pytest.fixture
+def browser(monkeypatch):
+    """Stands in for the browser lookup. Set ``browser.login`` to make a profile logged in."""
+    class Browser:
+        login = None
+        calls = 0
+
+        def load(self, config_home=None):
+            self.calls += 1
+            return self.login and (cookies.sessdata_cookie(self.login), 'Chromium (Default)')
+
+    fake = Browser()
+    monkeypatch.setattr(cookies, 'load_browser_cookies', fake.load)
+    return fake
+
+
+def test_default_order_is_browser_then_file_then_sessdata(tmp_path, browser):
+    everything = dict(cookies_file=write_cookie_file(tmp_path / 'cookies.txt'), cookies_sessdata='manual')
+
+    browser.login = 'from-browser'
+    jar, description = resolve(cookies.CookieSource(), **everything)
+    assert jar['SESSDATA'].value == 'from-browser' and 'Chromium (Default)' in description
+
+    browser.login = None
+    jar, description = resolve(cookies.CookieSource(), **everything)
     assert list(jar) == ['SESSDATA'] and jar['SESSDATA'].value == 'from-file'
-    assert str(path) in description
+    assert everything['cookies_file'] in description
+
+    jar, description = resolve(cookies.CookieSource(), cookies_sessdata='manual')
+    assert jar['SESSDATA'].value == 'manual' and 'SESSDATA' in description
+
+    jar, description = resolve(cookies.CookieSource())
+    assert not jar and description == '未登录'
 
 
-def test_an_unreadable_cookie_file_falls_through_to_the_next_source(tmp_path, monkeypatch):
-    monkeypatch.setattr(cookies, 'load_browser_cookies', lambda config_home=None: None)
+@pytest.mark.parametrize('selected, expected', [
+    (['browser'], 'from-browser'),
+    (['file'], 'from-file'),
+    (['sessdata'], 'manual'),
+    (['sessdata', 'file'], 'from-file'),  # the order of the flags does not matter
+    (['sessdata', 'browser'], 'from-browser'),
+])
+def test_only_the_selected_sources_are_used(tmp_path, browser, selected, expected):
+    browser.login = 'from-browser'
+    jar, _ = resolve(
+        cookies.CookieSource(selected),
+        cookies_file=write_cookie_file(tmp_path / 'cookies.txt'), cookies_sessdata='manual',
+    )
+    assert jar['SESSDATA'].value == expected
+    assert browser.calls == (1 if 'browser' in selected else 0)
+
+
+def test_a_selected_source_without_a_login_does_not_fall_back_to_the_others(tmp_path, browser, caplog):
     jar, description = resolve(
-        cookies.CookieSource(), use_cookies=True, cookies_file=str(tmp_path / 'missing.txt')
+        cookies.CookieSource(['browser']),
+        cookies_file=write_cookie_file(tmp_path / 'cookies.txt'), cookies_sessdata='manual',
     )
     assert not jar and description == '未登录'
+    assert any(r.levelname == 'WARNING' for r in caplog.records)
+
+
+def test_the_browser_is_looked_up_once_for_all_rooms(browser):
+    browser.login = 'from-browser'
+    source = cookies.CookieSource()
+
+    async def two_rooms():
+        return [await source.for_room(RoomConfig(room_id=n)) for n in (1, 2)]
+
+    for jar, _ in asyncio.run(two_rooms()):
+        assert jar['SESSDATA'].value == 'from-browser'
+    assert browser.calls == 1
+
+
+@pytest.mark.parametrize('make_file', [
+    lambda path: str(path),  # missing
+    lambda path: write_cookie_file(path, name='buvid3'),  # readable, but not a login
+])
+def test_an_unusable_cookie_file_falls_through_and_is_reported_once(tmp_path, browser, caplog, make_file):
+    source = cookies.CookieSource()
+    settings = dict(cookies_file=make_file(tmp_path / 'cookies.txt'), cookies_sessdata='manual')
+    for _ in range(2):
+        jar, _ = resolve(source, **settings)
+        assert jar['SESSDATA'].value == 'manual'
+    assert len([r for r in caplog.records if r.levelname == 'WARNING']) == 1
+
+
+def test_unset_sources_are_skipped_quietly_by_default(browser, caplog):
+    jar, description = resolve(cookies.CookieSource())
+    assert not jar and description == '未登录'
+    assert not caplog.records
+
+
+def test_unknown_sources_are_rejected():
+    with pytest.raises(ValueError):
+        cookies.CookieSource(['firefox'])
+
+
+@pytest.mark.parametrize('argv, expected', [
+    ([], None),
+    (['--cookies-sessdata'], ['sessdata']),
+    (['--cookies-file', '--cookies-browser'], ['file', 'browser']),
+])
+def test_command_line_flags_select_the_sources(argv, expected):
+    assert build_parser().parse_args(argv).cookie_sources == expected
+
+
+@pytest.mark.parametrize('flag', ['--sessdata-fallback', '--no-browser-cookies'])
+def test_the_previous_flags_are_gone(flag, capsys):
+    with pytest.raises(SystemExit):
+        build_parser().parse_args([flag])

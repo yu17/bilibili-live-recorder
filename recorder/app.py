@@ -52,19 +52,32 @@ async def run_rooms(recorders, start_stagger=START_STAGGER):
     logger.info('已退出')
 
 
-def main(argv=None):
+def build_parser():
     parser = argparse.ArgumentParser(description='Record Bilibili live streams and their danmaku.')
     parser.add_argument('-c', '--config', default='config.json', help='config file (default: config.json)')
-    parser.add_argument(
-        '--sessdata-fallback', action='store_true',
-        help='if no browser is logged in to Bilibili, use "cookies_sessdata" from the config',
+    group = parser.add_argument_group(
+        'login cookies',
+        'By default every source is tried in this order: browser, cookie file, SESSDATA. '
+        'Naming one or more sources here restricts the search to those.',
     )
-    parser.add_argument(
-        '--no-browser-cookies', action='store_true',
-        help='do not look for a Bilibili login in the Chromium/Chrome profiles',
+    group.add_argument(
+        '--cookies-browser', dest='cookie_sources', action='append_const', const='browser',
+        help='use the Bilibili login of a local Chromium or Chrome profile',
+    )
+    group.add_argument(
+        '--cookies-file', dest='cookie_sources', action='append_const', const='file',
+        help='use the cookie file named by "cookies_file" in the config',
+    )
+    group.add_argument(
+        '--cookies-sessdata', dest='cookie_sources', action='append_const', const='sessdata',
+        help='use "cookies_sessdata" from the config',
     )
     parser.add_argument('-v', '--verbose', action='store_true', help='also log debug messages')
-    args = parser.parse_args(argv)
+    return parser
+
+
+def main(argv=None):
+    args = build_parser().parse_args(argv)
 
     logging.basicConfig(
         level=logging.DEBUG if args.verbose else logging.INFO,
@@ -80,10 +93,7 @@ def main(argv=None):
 
     async def amain():
         pacer = bili.Pacer()
-        cookie_source = CookieSource(
-            use_browser=not args.no_browser_cookies,
-            sessdata_fallback=args.sessdata_fallback,
-        )
+        cookie_source = CookieSource(args.cookie_sources)
         try:
             recorders = [RoomRecorder(cfg, pacer, cookie_source) for cfg in rooms]
         except OSError as e:

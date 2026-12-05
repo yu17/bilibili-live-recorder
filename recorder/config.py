@@ -20,7 +20,6 @@ class RoomConfig:
     room_id: int
     check_interval: float = 300
     saving_path: str = 'files'
-    use_cookies: bool = False
     cookies_file: str = ''
     cookies_sessdata: str = ''
     capture_danmaku: bool = True
@@ -29,6 +28,10 @@ class RoomConfig:
 _SETTINGS = {f.name: f for f in dataclasses.fields(RoomConfig) if f.name != 'room_id'}
 _RESERVED = {'capture_from_youtube', 'youtube_channel_id'}
 """Accepted for compatibility with existing config files; not implemented."""
+_OBSOLETE = {
+    'use_cookies': 'no longer needed, "cookies_file" is used whenever it is set',
+}
+"""Settings of earlier versions, with what to tell the user about them."""
 
 
 def _check_type(name, value, where):
@@ -49,6 +52,9 @@ def _pick_settings(obj, where):
     settings = {}
     for name, value in obj.items():
         if name == 'room_id' or name in _RESERVED:
+            continue
+        if name in _OBSOLETE:
+            logger.warning('%s: "%s" is ignored: %s', where, name, _OBSOLETE[name])
             continue
         if name not in _SETTINGS:
             logger.warning('%s: ignoring unknown setting "%s"', where, name)
