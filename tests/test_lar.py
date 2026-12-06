@@ -29,6 +29,19 @@ SUPER_CHAT = web_models.SuperChatMessage(
 )
 
 
+# Trimmed to the fields that are used, from commands seen in production (names and IDs replaced).
+RED_POCKET = {
+    'lot_id': 1, 'start_time': 1796494900, 'current_time': 1796494900, 'uname': '观众', 'uid': 123,
+    'action': '送出', 'num': 1, 'gift_name': '红包', 'gift_id': 13000, 'price': 1000,
+    'medal_info': {'medal_level': 19, 'guard_level': 3}, 'rp_type': 0,
+}
+RED_POCKET_V2 = {
+    'lot_id': 2, 'start_time': 1796494950, 'current_time': 1796494950, 'uname': 'a < b', 'uid': 456,
+    'action': '送出', 'num': 1, 'gift_name': '电池红包', 'gift_id': 13000, 'price': 20, 'price_gold': 2000,
+    'medal_info': None, 'rp_type': 3,
+}
+
+
 class FakeClient:
     room_id = 1000
 
@@ -101,13 +114,14 @@ def test_lar_analysis_can_parse_every_record_type():
     parser = LAR_analysis.LARParse()
     parser.stats_init(int(START * 1000))
     parse = {'DANMAKU': parser.parse_danmaku, 'GIFT': parser.parse_gift, 'GUARD': parser.parse_guard,
-             'SUPERCHAT': parser.parse_sc, 'POP': parser.parse_pop}
+             'SUPERCHAT': parser.parse_sc, 'POP': parser.parse_pop, 'REDPOCKET': parser.parse_redpocket}
     lines = [
-        lar.format_popularity(START + 30, START, 9),
         lar.format_danmaku(DANMAKU, START),
         lar.format_gift(GIFT, START),
         lar.format_guard(GUARD, START, START + 200),
         lar.format_super_chat(SUPER_CHAT, START),
+        lar.format_red_pocket(RED_POCKET, START),
+        lar.format_popularity(START + 600, START, 1),
     ]
     for line in lines:
         info = parser.stampreg.match(line)
@@ -118,4 +132,66 @@ def test_lar_analysis_can_parse_every_record_type():
     assert parser.cache_gift_free[0].gift_coin_count == 300
     assert parser.total_guards_l3 == 1
     assert parser.total_income_sc == 30
-    assert parser.max_pop == 9
+    # A red pocket is reported on its own, not as income.
+    assert parser.total_redpocket == 100
+    assert parser.total_income == 30
+    # The popularity value is no longer used, but its record still extends the timeline.
+    assert parser.abstime == int((START + 600) * 1000)
+
+
+def test_the_public_chart_is_drawn_without_a_popularity_axis(tmp_path):
+    pytest.importorskip('matplotlib', reason='needs the "analysis" dependency group')
+    import matplotlib
+    matplotlib.use('Agg')
+    import matplotlib.pyplot as plt
+    import LAR_analysis
+
+    path = tmp_path / 'a.lar'
+    path.write_text(
+        lar.format_popularity(START, START, 1)
+        + lar.format_danmaku(DANMAKU, START)
+        + lar.format_red_pocket(RED_POCKET, START)
+        + lar.format_popularity(START + 300, START, 1),
+        encoding='utf-8',
+    )
+    parser = LAR_analysis.LARParse()
+    parser.report_generation_flag = 1 | 2 | 4
+    parser.parse([str(path)])
+    labels = [axis.get_ylabel() for figure in map(plt.figure, plt.get_fignums()) for axis in figure.axes]
+    plt.close('all')
+    assert '弹幕（条/分）' in labels and '人气' not in labels
+    assert (tmp_path / 'a.clipguide.png').stat().st_size > 0
+    report = (tmp_path / 'a.sensitive.txt').read_text()
+    assert '红包,100.0千金瓜子' in report and '人气' not in report
+
+
+def test_red_pocket_prices_are_written_in_gold_coins():
+    # "price" counts 电池, worth 100 gold coins each.
+    assert lar.format_red_pocket(RED_POCKET, START) == (
+        '[1796494900000][REDPOCKET](200.000,红包,13000,0,1,送出,100000)<123,"观众",3>gold,100000\n'
+    )
+    # The newer command states the gold price itself.
+    assert lar.format_red_pocket(RED_POCKET_V2, START) == (
+        '[1796494950000][REDPOCKET](250.000,电池红包,13000,3,1,送出,2000)<456,"a &lt; b",0>gold,2000\n'
+    )
+
+
+def test_a_red_pocket_is_recorded_once(tmp_path):
+    handler = lar.LarHandler()
+    handler.writer = lar.LarWriter(tmp_path / 'a.lar')
+    handler.handle(FakeClient(), {'cmd': 'POPULARITY_RED_POCKET_NEW', 'data': RED_POCKET})
+    handler.handle(FakeClient(), {'cmd': 'POPULARITY_RED_POCKET_V2_NEW', 'data': RED_POCKET})  # same lot_id
+    handler.handle(FakeClient(), {'cmd': 'POPULARITY_RED_POCKET_V2_NEW', 'data': RED_POCKET_V2})
+    handler.handle(FakeClient(), {'cmd': 'POPULARITY_RED_POCKET_V2_NEW', 'data': {'lot_id': 3}})  # malformed
+    handler.writer.close()
+    tags = [STAMP.match(line).group(2) for line in (tmp_path / 'a.lar').read_text(encoding='utf-8').splitlines()]
+    assert tags == ['POP', 'REDPOCKET', 'REDPOCKET']
+
+
+def test_reviewed_commands_are_not_reported_as_unknown(caplog):
+    handler = lar.LarHandler()
+    for cmd in lar.IGNORED_COMMANDS:
+        handler.handle(FakeClient(), {'cmd': cmd, 'data': {}})
+    assert not caplog.records
+    handler.handle(FakeClient(), {'cmd': 'SOMETHING_BILIBILI_ADDS_NEXT_YEAR', 'data': {'x': 1}})
+    assert 'unknown cmd=SOMETHING_BILIBILI_ADDS_NEXT_YEAR' in caplog.text

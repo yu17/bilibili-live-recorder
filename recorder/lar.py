@@ -1,4 +1,4 @@
-"""Live Activity Record (``.lar``) files: danmaku, gifts, guards and SuperChats.
+"""Live Activity Record (``.lar``) files: danmaku, gifts, guards, SuperChats and red pockets.
 
 One record per line, parsed by ``LAR_analysis.py``::
 
@@ -7,7 +7,8 @@ One record per line, parsed by ``LAR_analysis.py``::
 ``<meta>`` always starts with the time in seconds since the file was opened,
 which is what lines the record up with the video recorded alongside it.
 
-``POP``        ``(rel)popularity``
+``POP``        ``(rel)popularity``. The site retired the value, it is a constant 1 now. The
+               record is kept as a time mark: one opens every file, one follows each heartbeat.
 ``DANMAKU``    ``(rel,mode,font_size,color,msg_type)``
                ``<uid,"uname",user_level,ulevel_color,ulevel_rank,privilege_type,admin,vip,svip,urank,uname_color>``
                ``<medal_name,medal_level,medal_room_id,"medal_anchor_name",medal_color,special_medal>text``
@@ -15,11 +16,17 @@ which is what lines the record up with the video recorded alongside it.
 ``GUARD``      ``(rel,gift_name,gift_id,num,price)<uid,"username",guard_level>start_time,end_time``
 ``SUPERCHAT``  ``(rel,gift_name,gift_id,color,price_color,start_time,end_time,duration,price)``
                ``<uid,"uname",user_level,guard_level>text``
+``REDPOCKET``  ``(rel,gift_name,gift_id,rp_type,num,action,price)<uid,"uname",guard_level>gold,total_coin``
+               The layout of ``GIFT``, with prices in gold coins like there.
+
+Which websocket commands end up in a file, and which are deliberately left out,
+is decided by the command table of :class:`LarHandler` at the end of this module.
 
 Free text is XML-escaped (``&``, ``<``, ``>``) so it cannot be mistaken for the
 angle-bracket groups. A file always starts with a ``POP`` record at ``rel`` 0;
 ``LAR_analysis.py`` derives the start time of a file from its first record.
 """
+import collections
 import logging
 import time
 import xml.sax.saxutils as xmlutil
@@ -76,6 +83,50 @@ def format_super_chat(m: web_models.SuperChatMessage, start: float) -> str:
     )
 
 
+def format_red_pocket(data: dict, start: float) -> str:
+    """A red pocket (红包) a viewer paid for: the ``data`` of a ``POPULARITY_RED_POCKET[_V2]_NEW`` command."""
+    timestamp = data.get('current_time') or data['start_time']
+    num = data.get('num', 1)
+    # "price" counts 电池. The V2 command also states it in gold coins, at 100 to one 电池.
+    price = data['price_gold'] if 'price_gold' in data else data['price'] * 100
+    guard_level = (data.get('medal_info') or {}).get('guard_level', 0)
+    return (
+        f'[{timestamp * 1000}][REDPOCKET]({timestamp - start:.3f},{_text(data["gift_name"])},{data["gift_id"]},'
+        f'{data.get("rp_type", 0)},{num},{_text(data.get("action", ""))},{price})'
+        f'<{data["uid"]},"{_text(data["uname"])}",{guard_level}>gold,{price * num}\n'
+    )
+
+
+IGNORED_COMMANDS = {
+    # Already recorded through another command; writing these as well would count an event twice.
+    'GIFT_COMBO': 'combo banner for gifts that also arrive one by one as SEND_GIFT',
+    'REVENUE_DISPLAY_EFFECT': 'on-screen effect of a purchase, seen for a guard that also arrived as GUARD_BUY',
+    # The purchase of a red pocket is POPULARITY_RED_POCKET[_V2]_NEW; this is its draw opening.
+    'POPULARITY_RED_POCKET_V2_START': 'a red pocket draw opened',
+    # Rankings and widgets.
+    'GUARD_HONOR_THOUSAND': 'the 千舰 honour list changed',
+    'RANK_CHANGED': 'position of the room on a site ranking',
+    'WIDGET_GIFT_STAR_PROCESS_V2': 'progress of the 礼物星球 widget',
+    # Prompts and notices shown to viewers.
+    'ANCHOR_LOT_NOTICE': 'hint about the 天选时刻 lottery',
+    'COMMON_NOTICE_DANMAKU': 'system notice in the chat',
+    'FLOW_REWARD_CARD': 'promotion card for another room',
+    'LIKE_GUIDE_USER': 'prompt asking viewers to like the stream',
+    # Player and voice link (连麦) state.
+    'PLAYURL_RELOAD': 'the player is told to fetch new stream addresses',
+    'PLAYURL_RELOAD_MASTER': 'the player is told to fetch new stream addresses',
+    'VOICE_JOIN_LIST': 'voice link state',
+    'VOICE_JOIN_ROOM_COUNT_INFO': 'voice link state',
+    'VOICE_JOIN_SWITCH': 'voice link state',
+    'VOICE_JOIN_SWITCH_V2': 'voice link state',
+}
+"""Commands looked at and found to hold nothing for a ``.lar`` file, with what they are.
+
+blivedm has such a list of its own. A command on neither list is logged once per
+run, with its content, as ``unknown cmd``: that is how new ones get noticed.
+"""
+
+
 class LarWriter:
     """An open ``.lar`` file. Relative times count from the moment it was opened."""
 
@@ -115,14 +166,31 @@ class LarHandler(blivedm.BaseHandler):
         self.popularity = 0
         self._on_live = on_live
         self._on_stopped = on_stopped
+        self._red_pockets = collections.deque(maxlen=64)
 
     def _live_callback(self, client, command: dict):
         if self._on_live is not None:
             self._on_live()
 
-    # blivedm only logs these two; LIVE is the one worth acting on.
+    def _red_pocket_callback(self, client, command: dict):
+        data = command.get('data') or {}
+        # Should one red pocket ever be announced by both commands, it is still one purchase.
+        lot_id = data.get('lot_id')
+        if lot_id is not None:
+            if lot_id in self._red_pockets:
+                return
+            self._red_pockets.append(lot_id)
+        self._write(lambda start: format_red_pocket(data, start))
+
+    # The command table: websocket command -> what to do with it. blivedm's own table covers
+    # danmaku, gifts, guards and SuperChats and calls the _on_...() methods below for them.
     _CMD_CALLBACK_DICT = blivedm.BaseHandler._CMD_CALLBACK_DICT.copy()
+    # blivedm only logs this one. It is what starts a recording without waiting for the next poll.
     _CMD_CALLBACK_DICT['LIVE'] = _live_callback
+    _CMD_CALLBACK_DICT['POPULARITY_RED_POCKET_NEW'] = _red_pocket_callback
+    _CMD_CALLBACK_DICT['POPULARITY_RED_POCKET_V2_NEW'] = _red_pocket_callback
+    # A callback of None marks a command as known, with nothing to do.
+    _CMD_CALLBACK_DICT.update(dict.fromkeys(IGNORED_COMMANDS))
 
     def on_client_stopped(self, client, exception: Optional[Exception]):
         if self._on_stopped is not None:

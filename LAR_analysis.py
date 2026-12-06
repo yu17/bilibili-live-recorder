@@ -88,7 +88,6 @@ class LARParse:
         self.resolution = 60
         self.report_generation_flag = 0
         self.concatenate = False
-        self.POPULARITY_FREQ = 30 # Popularity is updated at fixed rate of /30s
         self.savefile = {}
 
     def stats_init(self,timestamp):
@@ -101,20 +100,19 @@ class LARParse:
         self.total_guards_l3 = 0
         self.total_guards_l2 = 0
         self.total_guards_l1 = 0
-        self.max_pop = 0
+        self.total_redpocket = 0
         self.trend_danmaku = []
         self.trend_gift_paid = []
         self.trend_gift_free = []
         self.trend_sc = []
         self.trend_guard = []
-        self.trend_pop = []
-        self.trend_pop_count = []
+        self.trend_redpocket = []
         self.cache_danmaku = deque()
         self.cache_gift_paid = deque()
         self.cache_gift_free = deque()
         self.cache_sc = deque()
         self.cache_guard = deque()
-        self.cache_pop = deque()
+        self.cache_redpocket = deque()
         self.reltime = 0.0
         self.abstime = 0.0
         self.abstime_start = timestamp
@@ -133,11 +131,8 @@ class LARParse:
             self.trend_sc.append(0)
         while len(self.trend_guard)<self.max_trend_len:
             self.trend_guard.append(0)
-        while len(self.trend_pop)<self.max_trend_len:
-            self.trend_pop.append(0)
-            self.trend_pop_count.append(0)
-        self.trend_pop_count=np.array(self.trend_pop_count)
-        self.trend_pop_count[self.trend_pop_count==0] = 1
+        while len(self.trend_redpocket)<self.max_trend_len:
+            self.trend_redpocket.append(0)
         self.xtick_width=min((self.max_trend_len//200+1)*5,60)
 
     def stats_genreport_text(self,filename):
@@ -155,7 +150,9 @@ class LARParse:
             f.write(f'舰长,{self.total_guards_l3}人\n')
             f.write(f'提督,{self.total_guards_l2}人\n')
             f.write(f'总督,{self.total_guards_l1}人\n')
-            f.write(f'最高人气值,{self.max_pop}\n')
+            # Kept apart from the income: viewers can send the gifts they win from a red pocket on to the
+            # streamer, and those are counted as gifts.
+            f.write(f'红包,{self.total_redpocket:.1f}千金瓜子（未计入总收益）\n')
 
     def stats_genreport_sensitive(self,filename):
         # Real time axis.
@@ -169,6 +166,7 @@ class LARParse:
         y3=np.array(self.trend_gift_free)
         y4=np.array(self.trend_sc)
         y5=np.array(self.trend_guard)
+        y7=np.array(self.trend_redpocket)
 
         # Plotting
         rcParams['font.family'] = "WenQuanYi Micro Hei"
@@ -178,6 +176,7 @@ class LARParse:
         danmaku.plot(x,y3,label='银瓜子')
         danmaku.plot(x,y4,label='SuperChat')
         danmaku.plot(x,y5,label='舰长')
+        danmaku.plot(x,y7,label='红包')
         danmaku.set_xlabel("时轴")
         danmaku.set_ylabel("千金瓜子")
         danmaku.xaxis.set_major_locator(mdates.MinuteLocator(byminute=range(0,60,self.xtick_width)))
@@ -205,7 +204,6 @@ class LARParse:
         x=np.array([basetime+dt.timedelta(seconds=i) for i in range(0,(self.max_trend_len)*self.resolution,self.resolution)])
         y0=[0]*len(x)
         y1=np.array(self.trend_danmaku)
-        y6=np.array(self.trend_pop)/self.trend_pop_count
 
         # Plotting
         rcParams['font.family'] = "WenQuanYi Micro Hei"
@@ -219,17 +217,10 @@ class LARParse:
         danmaku.grid(True,which='major',axis='y',color='lightgray',linestyle='--')
         danmaku.set_ylim(bottom=0)
         danmaku.legend(loc='upper left')
-        #danmaku.xaxis.set_major_formatter(mdates.DateFormatter('%H:%M',tz=dt.timezone.utc))
-        danmaku.xaxis.set_ticks([])
-        income=danmaku.twinx()
-        income.plot(x,y6,label='人气')
-        income.xaxis.set_major_locator(mdates.MinuteLocator(byminute=range(0,60,self.xtick_width)))
-        income.xaxis.set_minor_locator(mdates.MinuteLocator(interval=1))
-        income.set_xlim(left=0,right=x[-1])
-        income.set_ylim(bottom=0)
-        income.set_ylabel("人气")
-        income.legend(loc='upper right')
-        income.xaxis.set_major_formatter(mdates.DateFormatter('%H:%M',tz=dt.timezone.utc))
+        danmaku.xaxis.set_major_locator(mdates.MinuteLocator(byminute=range(0,60,self.xtick_width)))
+        danmaku.xaxis.set_minor_locator(mdates.MinuteLocator(interval=1))
+        danmaku.set_xlim(left=0,right=x[-1])
+        danmaku.xaxis.set_major_formatter(mdates.DateFormatter('%H:%M',tz=dt.timezone.utc))
         # Recompute lower x axis labels. Not in use right now.
         #lastpivot_timestamp = rx[0]
         #for timestamp in self.timestamp_list[1:]:
@@ -237,7 +228,7 @@ class LARParse:
         #    diff = dt.timedelta(seconds=86400)-(rx[pivot]-lastpivot_timestamp)
         #    x[pivot:] += diff
         #    lastpivot_timestamp = rx[pivot]
-        rtime=income.twiny()
+        rtime=danmaku.twiny()
         rtime.set_xlim(left=rx[0],right=rx[-1])
         rtime.set_ylim(bottom=0)
         rtime.plot(rx,y0,c='white')
@@ -277,6 +268,8 @@ class LARParse:
                         self.parse_sc(int(info.group(1)),info.group(3),entry[info.end():])
                     elif info.group(2)=='GUARD':
                         self.parse_guard(int(info.group(1)),info.group(3),entry[info.end():])
+                    elif info.group(2)=='REDPOCKET':
+                        self.parse_redpocket(int(info.group(1)),info.group(3),entry[info.end():])
                     elif info.group(2)=='POP':
                         self.parse_pop(int(info.group(1)),info.group(3),entry[info.end():])
                     else:
@@ -313,6 +306,8 @@ class LARParse:
                     self.parse_sc(int(info.group(1)),info.group(3),entry[info.end():])
                 elif info.group(2)=='GUARD':
                     self.parse_guard(int(info.group(1)),info.group(3),entry[info.end():])
+                elif info.group(2)=='REDPOCKET':
+                    self.parse_redpocket(int(info.group(1)),info.group(3),entry[info.end():])
                 elif info.group(2)=='POP':
                     self.parse_pop(int(info.group(1)),info.group(3),entry[info.end():])
                 else:
@@ -414,20 +409,30 @@ class LARParse:
             self.trend_guard.append(0)
         self.trend_guard[(edata.time_abs-self.abstime_start)//1000//self.resolution] += edata.gift_price/1000
 
+    def parse_redpocket(self,timestamp,meta,redpocket):
+        # Same layout as a gift, with the kind of red pocket in place of the gift type. Always paid in gold.
+        meta = [int(i) if i.isdigit() else i for i in meta.split(',')]
+        meta[0] = float(meta[0])
+        giftinfo = self.giftreg.match(redpocket)
+        userinfo = self.smartcomma.split(giftinfo.group(1))
+        content = self.smartcomma.split(giftinfo.group(2))
+        content[1] = int(content[1])
+        edata = BiliGift(timestamp,*meta,*userinfo,*content)
+        self.reltime = max(self.reltime,edata.time_rel)
+        self.abstime = max(self.abstime,edata.time_abs)
+        if edata.uid not in self.individual_users:
+            self.individual_users.append(edata.uid)
+        self.cache_redpocket.append(edata)
+        self.total_redpocket += edata.gift_coin_count/1000
+        while len(self.trend_redpocket)*self.resolution<=(self.abstime-self.abstime_start)/1000:
+            self.trend_redpocket.append(0)
+        self.trend_redpocket[(edata.time_abs-self.abstime_start)//1000//self.resolution] += edata.gift_coin_count/1000
+
     def parse_pop(self,timestamp,meta,popularity):
-        meta = float(meta)
-        popularity = int(popularity)
-        # Non dedicated data structure for popularity update. Using (timestamp,time, popularity) tuple instead.
-        # Counting popularity info to the statistics
-        self.reltime = max(self.reltime,meta)
+        # The site retired the popularity value (it is a constant 1 now). The record still marks time:
+        # every file starts with one, and the recorder writes one with each heartbeat.
+        self.reltime = max(self.reltime,float(meta))
         self.abstime = max(self.abstime,timestamp)
-        self.max_pop = max(self.max_pop,popularity)
-        self.cache_pop.append((timestamp,meta,popularity))
-        while len(self.trend_pop)*self.resolution<=(self.abstime-self.abstime_start)/1000:
-            self.trend_pop.append(0)
-            self.trend_pop_count.append(0)
-        self.trend_pop[(timestamp-self.abstime_start)//1000//self.resolution] += popularity
-        self.trend_pop_count[(timestamp-self.abstime_start)//1000//self.resolution] += 1
 
 if __name__=='__main__':
     pr = LARParse()
