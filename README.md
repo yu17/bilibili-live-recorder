@@ -69,7 +69,7 @@ uv run run.py [-c <CONFIG_FILE>] [--cookies-browser] [--cookies-file] [--cookies
 
 每个房间的登录信息按以下顺序查找，使用第一个找到有效登录（`SESSDATA` cookie）的来源：
 
-1. **本机浏览器**：依次检查`~/.config/chromium`和`~/.config/google-chrome`下的所有用户配置（`Default`、`Profile N`），使用第一个已登录B站的配置。只读取`bilibili.com`的 cookies。浏览器会自己更新 cookies，所以不需要手动维护；程序每次开始录制前会重新读取（最多缓存30分钟）。
+1. **本机浏览器**：依次检查`~/.config/chromium`和`~/.config/google-chrome`下的所有用户配置（`Default`、`Profile N`），使用第一个已登录B站的配置。只读取`bilibili.com`的 cookies。浏览器会自己更新 cookies，所以不需要手动维护。
 2. **cookies 文件**：该房间的`cookies_file`。文件不存在、读取失败或其中没有未过期的`SESSDATA`时跳过。
 3. **SESSDATA**：该房间的`cookies_sessdata`。手动复制的`SESSDATA`会在不知不觉中过期，所以排在最后。
 4. 都没有时以未登录状态运行。
@@ -78,7 +78,50 @@ uv run run.py [-c <CONFIG_FILE>] [--cookies-browser] [--cookies-file] [--cookies
 
 API 请求、弹幕连接使用同一份登录信息。日志中的`登录信息: ...`一行会说明当前用的是哪个来源。
 
-注意：浏览器的 cookies 是加密保存的，密钥存放在桌面环境的密钥环（GNOME Keyring / KWallet）里。因此读取浏览器登录信息需要在能访问密钥环的桌面会话中运行程序。通过纯 SSH 或 systemd 服务运行时通常读不到，此时浏览器这一步会被跳过，请配置`cookies_file`或`cookies_sessdata`。
+注意：浏览器的 cookies 是加密保存的，密钥存放在桌面环境的密钥环（GNOME Keyring / KWallet）里。因此读取浏览器登录信息需要程序能访问当前用户的密钥环，并且密钥环已解锁：在桌面会话或 systemd 用户服务（`systemctl --user`）中可以，纯 SSH 登录或系统级服务中通常不行。读不到时浏览器这一步会被跳过（日志里会说明原因），之后一旦可读就会自动用上；在此期间请靠`cookies_file`或`cookies_sessdata`兜底。
+
+#### 运行期间登录信息的变化
+
+登录信息在程序运行期间会变：浏览器更新了 cookies、登录或退出了账号、密钥环解锁了、cookies 文件被替换了、配置文件里的登录设置改了。程序每30秒检查一次，不需要重启：
+
+- 检查只在本机进行，比较的是浏览器 cookies 数据库、cookies 文件和配置文件的修改时间，有变化时才重新读取；上一次读取浏览器失败时（例如密钥环还没解锁）则每次都重试。检查本身不会向B站发送任何请求。
+- 登录信息变化后，API 请求和直播流请求立即使用新的 cookies。
+- 弹幕连接的身份在连接建立时就确定了，所以只在有必要时才重连：原先未登录（或登录已失效）而现在有了新的登录信息，或者换了账号。同一账号的 cookies 更新、登录信息消失都不会重连。重连会丢失一两秒的弹幕，正在写入的`.lar`文件会接着写。
+- 配置文件中只有登录设置（`cookies_file`、`cookies_sessdata`）会在运行期间生效；房间列表和其它设置的改动仍需重启，日志会给出提示。
+
+需要立即检查时，给程序发送`SIGUSR1`信号（作为 systemd 服务运行时即`systemctl --user reload`，见下文）。这会无视修改时间把所有来源重新读一遍，并在日志里写出各房间当前使用的登录信息。
+
+### 作为 systemd 用户服务运行
+
+下面的用户服务在开机时启动程序（需要先执行一次`loginctl enable-linger`，否则要等到用户登录）。把它保存为`~/.config/systemd/user/bilibili-live-recorder.service`，路径按实际情况修改，然后执行`systemctl --user enable --now bilibili-live-recorder`：
+
+```ini
+[Unit]
+Description=Bilibili live recorder
+# 配置文件所在的磁盘可能挂载得晚，所以不限制重试次数
+StartLimitIntervalSec=0
+
+[Service]
+Type=exec
+# 配置文件及其中的相对路径（saving_path、cookies_file）都相对于这个目录
+WorkingDirectory=/path/to/recordings
+# --no-sync：启动时不联网检查依赖。更新了 pyproject.toml / uv.lock 之后请手动 uv sync 一次
+ExecStart=/usr/bin/uv run --project /path/to/bilibili-live-recorder --no-sync \
+    /path/to/bilibili-live-recorder/run.py -c config.json
+# systemctl --user reload：立即重新检查登录信息
+ExecReload=/usr/bin/kill -USR1 $MAINPID
+Environment=PYTHONUNBUFFERED=1
+# SIGTERM 会让程序写完并关闭正在录制的文件后再退出
+KillSignal=SIGTERM
+TimeoutStopSec=30
+Restart=always
+RestartSec=30
+
+[Install]
+WantedBy=default.target
+```
+
+日志用`journalctl --user -u bilibili-live-recorder -f`查看。`systemctl --user restart`会中断正在进行的录制（文件会被完整保存，之后新开一个文件）。
 
 ### 录制行为
 
@@ -146,6 +189,7 @@ uv run --group analysis pytest
 |`recorder/room.py`| 单个房间的全部逻辑：查询状态、录制直播流、管理弹幕连接。 |
 |`recorder/api.py`| 用到的所有B站 HTTP 接口及其参数、返回字段的说明，以及请求限速器。 |
 |`recorder/cookies.py`| 登录信息的来源与查找顺序。 |
+|`recorder/watch.py`| 运行期间定时检查登录信息的变化，并响应`SIGUSR1`。 |
 |`recorder/lar.py`| `.lar`文件格式，以及把 blivedm 的消息写入文件的 handler。 |
 |`recorder/config.py`| 配置文件的读取与校验。 |
 |`blivedm/`| 弹幕库（git submodule）。 |

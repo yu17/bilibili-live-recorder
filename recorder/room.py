@@ -8,6 +8,12 @@ Each room is a single asyncio task. While it runs it owns:
   ``.lar`` file only while a recording is in progress, and its ``LIVE`` notice
   wakes the poll loop so the start of a stream is not missed between polls.
 
+The login is looked up again before every recording and whenever
+:mod:`recorder.watch` reports a change. HTTP requests use the new cookies at
+once. The danmaku connection is tied to the account it authenticated with, so
+it is reconnected when that would get it a login it does not have (see
+:func:`danmaku_needs_reconnect`).
+
 A recording is one HTTP response written to one ``.flv`` file. When the response
 ends, for whatever reason, the room is checked again; if it is still live a new
 file is started. Files are never appended to or overwritten.
@@ -29,7 +35,7 @@ import blivedm
 from . import api as bili
 from . import lar
 from .config import RoomConfig
-from .cookies import CookieSource
+from .cookies import LOGIN_COOKIE, CookieSource
 
 logger = logging.getLogger(__name__)
 
@@ -86,6 +92,34 @@ def recording_base(saving_path: str, room_id: int, title: str, now: Optional[flo
     return candidate
 
 
+def danmaku_needs_reconnect(uid: Optional[int], tried: str, cookies) -> bool:
+    """Whether a danmaku connection should be rebuilt for a new set of login cookies.
+
+    :param uid: the account the connection authenticated as: 0 for anonymous,
+        ``None`` while it is still setting up.
+    :param tried: the ``SESSDATA`` it was set up with ('' for none).
+    :param cookies: the login cookies now in effect.
+
+    Reconnecting costs a second or two of danmaku and a few API requests, so it
+    only happens when there is something to gain:
+
+    * an anonymous connection (never logged in, or set up with a login that had
+      expired) reconnects when a login it has not tried yet turns up;
+    * a logged-in connection reconnects only for a different account. A renewed
+      cookie of the same account changes nothing for a connection that is
+      already authenticated, and a login that went away is no reason to give up
+      a connection that still works.
+    """
+    sessdata = cookies[LOGIN_COOKIE].value if LOGIN_COOKIE in cookies else ''
+    if not sessdata or sessdata == tried or uid is None:
+        return False
+    if uid == 0:
+        return True
+    # The browser and cookie files name the account; a bare SESSDATA from the config does not.
+    account = cookies['DedeUserID'].value if 'DedeUserID' in cookies else ''
+    return bool(account) and account != str(uid)
+
+
 class _RoomLog(logging.LoggerAdapter):
     def process(self, msg, kwargs):
         return f'[直播间: {self.extra["recorder"].room_id}] {msg}', kwargs
@@ -112,6 +146,7 @@ class RoomRecorder:
         self._cookie_source = cookie_source or CookieSource()
         self._cookie_names = set()
         self._cookie_description: Optional[str] = None
+        self._sessdata = ''
         self._t = timings
         self._api_base = api_base
 
@@ -131,6 +166,13 @@ class RoomRecorder:
         self._danmaku_started_at = 0.0
         self._danmaku_failures = 0
         self._danmaku_restart_handle: Optional[asyncio.TimerHandle] = None
+        self._danmaku_sessdata = ''
+        self._danmaku_reconnect: Optional[asyncio.Task] = None
+
+    @property
+    def login_description(self) -> Optional[str]:
+        """Where the login in use comes from, as shown in the log. ``None`` before the first lookup."""
+        return self._cookie_description
 
     # ------------------------------------------------------------------ lifecycle
 
@@ -156,6 +198,7 @@ class RoomRecorder:
             ))
             self._cookie_names = set()
             self._cookie_description = None
+            self._sessdata = ''
             await self._apply_cookies()
             self._api = bili.BilibiliLiveApi(
                 self._session, self._pacer, self._api_base, timeout=self._t.connect_timeout
@@ -164,6 +207,11 @@ class RoomRecorder:
                 self._start_danmaku()
                 stack.push_async_callback(self._stop_danmaku)
             await self._monitor()
+
+    async def refresh_login(self):
+        """Look the login up again now. Called when something suggests it changed."""
+        if self._session is not None and not self._session.closed:
+            await self._apply_cookies()
 
     async def _apply_cookies(self):
         """Put the room's login cookies into the session. Called again before every recording,
@@ -174,9 +222,20 @@ class RoomRecorder:
             self._session.cookie_jar.clear(lambda morsel: morsel.key in stale)
         self._session.cookie_jar.update_cookies(cookies)
         self._cookie_names = set(cookies)
+        sessdata = cookies[LOGIN_COOKIE].value if LOGIN_COOKIE in cookies else ''
         if description != self._cookie_description:
             self.log.info('登录信息: %s', description)
             self._cookie_description = description
+        elif sessdata != self._sessdata:
+            self.log.info('登录信息已更新: %s', description)
+        self._sessdata = sessdata
+
+        client = self._client
+        if client is not None and danmaku_needs_reconnect(client.uid, self._danmaku_sessdata, cookies):
+            # Remember it even if the reconnect fails: one attempt per login is enough.
+            self._danmaku_sessdata = sessdata
+            if self._danmaku_reconnect is None or self._danmaku_reconnect.done():
+                self._danmaku_reconnect = asyncio.create_task(self._reconnect_danmaku())
 
     # ------------------------------------------------------------------ polling
 
@@ -376,6 +435,12 @@ class RoomRecorder:
     def _start_danmaku(self):
         self._danmaku_closing = False
         self._handler = lar.LarHandler(on_live=self._on_live_notice, on_stopped=self._on_danmaku_stopped)
+        self._connect_danmaku()
+
+    def _connect_danmaku(self):
+        """Start a client for the handler. A client works out who it is logged in as once, when it
+        first connects, from the cookies the session holds at that moment."""
+        self._danmaku_sessdata = self._sessdata
         self._client = blivedm.BLiveClient(self.cfg.room_id, session=self._session)
         self._client.set_handler(self._handler)
         first, step, ceiling = self._t.danmaku_reconnect
@@ -406,8 +471,33 @@ class RoomRecorder:
         self._danmaku_started_at = asyncio.get_running_loop().time()
         self._client.start()
 
+    async def _reconnect_danmaku(self):
+        """Replace the client by a new one, which logs in with the cookies the session holds now.
+        The handler stays, so a ``.lar`` file being written simply continues after the gap."""
+        # Rooms that share a login all get here at the same moment; the pacer spreads them out.
+        await self._pacer.wait()
+        client = self._client
+        if self._danmaku_closing or client is None:
+            return
+        self.log.info('登录信息已变化，重新连接弹幕服务器')
+        if self._danmaku_restart_handle is not None:
+            self._danmaku_restart_handle.cancel()
+            self._danmaku_restart_handle = None
+        self._client = None
+        try:
+            # Stopping on purpose reports no exception, so _on_danmaku_stopped stays out of it.
+            await client.stop_and_close()
+        finally:
+            # Whatever happened to the old client, the room must not be left without one.
+            if not self._danmaku_closing:
+                self._connect_danmaku()
+
     async def _stop_danmaku(self):
         self._danmaku_closing = True
+        if self._danmaku_reconnect is not None:
+            self._danmaku_reconnect.cancel()
+            await asyncio.gather(self._danmaku_reconnect, return_exceptions=True)
+            self._danmaku_reconnect = None
         if self._danmaku_restart_handle is not None:
             self._danmaku_restart_handle.cancel()
             self._danmaku_restart_handle = None

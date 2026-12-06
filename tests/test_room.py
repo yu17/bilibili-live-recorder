@@ -4,11 +4,15 @@ import glob
 import os
 import time
 
+import yarl
+
 from fake_bilibili import ROOM_ID, SHORT_ID, FakeBilibili, sends
 from recorder import api as bili
 from recorder.config import RoomConfig
 from recorder.cookies import CookieSource
-from recorder.room import RoomRecorder, Timings, recording_base, sanitize_title
+from recorder import cookies as cookie_sources
+from recorder import room as room_module
+from recorder.room import RoomRecorder, Timings, danmaku_needs_reconnect, recording_base, sanitize_title
 
 FAST = Timings(
     connect_timeout=2,
@@ -263,3 +267,102 @@ def test_capped_quality_is_recorded_anyway_and_called_out(tmp_path, caplog):
     with caplog.at_level('INFO'):
         assert asyncio.run(scenario()) == [10000]
     assert any('qn=250' in r.getMessage() and r.levelname == 'WARNING' for r in caplog.records)
+
+
+def login(sessdata, account=None):
+    jar = cookie_sources.sessdata_cookie(sessdata) if sessdata else cookie_sources.http.cookies.SimpleCookie()
+    if account:
+        jar['DedeUserID'] = account
+    return jar
+
+
+def test_danmaku_reconnects_only_when_that_gets_it_a_login():
+    # Anonymous: any login it has not tried yet is worth a reconnect.
+    assert danmaku_needs_reconnect(0, '', login('new', '123'))
+    assert danmaku_needs_reconnect(0, 'expired', login('new'))
+    assert not danmaku_needs_reconnect(0, 'expired', login('expired', '123'))
+    assert not danmaku_needs_reconnect(0, '', login(''))
+    # Logged in: only a different account is.
+    assert not danmaku_needs_reconnect(123, 'old', login('renewed', '123'))
+    assert not danmaku_needs_reconnect(123, 'old', login('unknown-account'))
+    assert not danmaku_needs_reconnect(123, 'old', login(''))
+    assert danmaku_needs_reconnect(123, 'old', login('other', '456'))
+    # Still setting up: it will read the session's cookies when it gets there.
+    assert not danmaku_needs_reconnect(None, '', login('new', '123'))
+
+
+class FakeDanmakuClient:
+    """What the room uses of ``blivedm.BLiveClient``. Is "logged in" (uid 123) with SESSDATA ``valid``."""
+    created = []
+
+    def __init__(self, room_id, session=None):
+        jar = session.cookie_jar.filter_cookies(yarl.URL('https://api.bilibili.com/'))
+        self.sessdata = jar['SESSDATA'].value if 'SESSDATA' in jar else ''
+        self.uid = 123 if self.sessdata == 'valid' else 0
+        self.handler = None
+        self.is_running = False
+        self.closed = False
+        FakeDanmakuClient.created.append(self)
+
+    def set_handler(self, handler):
+        self.handler = handler
+
+    def set_reconnect_policy(self, policy):
+        pass
+
+    def start(self):
+        self.is_running = True
+
+    async def stop_and_close(self):
+        self.is_running = False
+        self.closed = True
+        self.handler.on_client_stopped(self, None)
+
+
+def test_a_changed_login_reaches_requests_at_once_and_danmaku_when_it_helps(tmp_path, monkeypatch, caplog):
+    caplog.set_level('INFO')
+    monkeypatch.setattr(room_module.blivedm, 'BLiveClient', FakeDanmakuClient)
+    FakeDanmakuClient.created = []
+
+    async def scenario():
+        fake = FakeBilibili()
+        async with fake.running():
+            cfg = RoomConfig(room_id=SHORT_ID, check_interval=3600, saving_path=str(tmp_path),
+                             cookies_sessdata='expired')
+            recorder = RoomRecorder(cfg, bili.Pacer(0, 0), CookieSource(['sessdata']), FAST, fake.base_url)
+            await recorder.refresh_login()  # not running yet: nothing to do
+            task = asyncio.create_task(recorder.run())
+            await wait_for(lambda: fake.count('/room/v1/Room/get_info') == 1)
+            first, = FakeDanmakuClient.created
+            assert first.is_running and first.uid == 0
+
+            def session_login():
+                return recorder._session.cookie_jar.filter_cookies(yarl.URL('https://api.bilibili.com/'))['SESSDATA'].value
+
+            # Nothing changed: nothing happens.
+            await recorder.refresh_login()
+            await asyncio.sleep(0.05)
+            assert FakeDanmakuClient.created == [first]
+
+            # A login the anonymous connection has not tried: new client, same handler.
+            recorder.cfg = RoomConfig(**{**vars(cfg), 'cookies_sessdata': 'valid'})
+            await recorder.refresh_login()
+            assert session_login() == 'valid'
+            await wait_for(lambda: len(FakeDanmakuClient.created) == 2)
+            second = FakeDanmakuClient.created[1]
+            await wait_for(lambda: second.is_running)
+            assert first.closed and second.uid == 123 and second.handler is first.handler
+
+            # The same account with another cookie: requests use it, the connection stays.
+            recorder.cfg = RoomConfig(**{**vars(cfg), 'cookies_sessdata': 'renewed'})
+            await recorder.refresh_login()
+            assert session_login() == 'renewed'
+            await asyncio.sleep(0.05)
+            assert FakeDanmakuClient.created == [first, second] and second.is_running
+            await stop(task)
+            assert second.closed
+
+    asyncio.run(scenario())
+    messages = [r.getMessage() for r in caplog.records]
+    assert sum('重新连接弹幕服务器' in m for m in messages) == 1
+    assert sum('登录信息已更新' in m for m in messages) == 2

@@ -73,17 +73,24 @@ def write_cookie_file(path, value='from-file', name='SESSDATA'):
 
 @pytest.fixture
 def browser(monkeypatch):
-    """Stands in for the browser lookup. Set ``browser.login`` to make a profile logged in."""
+    """Stands in for the browser lookup. Set ``browser.login`` to make a profile logged in,
+    ``browser.error`` to make it unreadable, and change ``browser.stamp`` to "write" to its database."""
     class Browser:
         login = None
+        error = None
+        stamp = 0
         calls = 0
 
-        def load(self, config_home=None):
+        def load(self, config_home=None, errors=None):
             self.calls += 1
+            if self.error:
+                errors['Chromium (Default)'] = self.error
+                return None
             return self.login and (cookies.sessdata_cookie(self.login), 'Chromium (Default)')
 
     fake = Browser()
     monkeypatch.setattr(cookies, 'load_browser_cookies', fake.load)
+    monkeypatch.setattr(cookies, 'browser_stamp', lambda: fake.stamp)
     return fake
 
 
@@ -181,3 +188,84 @@ def test_command_line_flags_select_the_sources(argv, expected):
 def test_the_previous_flags_are_gone(flag, capsys):
     with pytest.raises(SystemExit):
         build_parser().parse_args([flag])
+
+
+def test_the_stamp_follows_writes_to_the_cookie_databases(tmp_path):
+    database = tmp_path / 'chromium' / 'Default' / 'Cookies'
+    assert cookies.browser_stamp(str(tmp_path)) == ()
+    touch(database)
+    first = cookies.browser_stamp(str(tmp_path))
+    assert first and first == cookies.browser_stamp(str(tmp_path))
+    database.write_bytes(b'more')
+    second = cookies.browser_stamp(str(tmp_path))
+    assert second != first
+    touch(tmp_path / 'chromium' / 'Default' / 'Cookies-journal')
+    assert cookies.browser_stamp(str(tmp_path)) != second
+
+
+def test_the_browser_is_read_again_only_when_its_cookies_were_written(browser):
+    browser.login = 'first'
+    source = cookies.CookieSource()
+
+    async def scenario():
+        assert await source.refresh()  # the first look finds a login
+        assert not await source.refresh() and browser.calls == 1
+        browser.login = 'renewed'
+        assert not await source.refresh() and browser.calls == 1  # nothing was written, nothing is read
+        browser.stamp += 1
+        assert await source.refresh() and browser.calls == 2
+        jar, _ = await source.for_room(RoomConfig(room_id=1))
+        assert jar['SESSDATA'].value == 'renewed' and browser.calls == 2
+        browser.stamp += 1  # a write that leaves the login as it is
+        assert not await source.refresh() and browser.calls == 3
+        assert not await source.refresh(force=True) and browser.calls == 4
+
+    asyncio.run(scenario())
+
+
+def test_an_unreadable_profile_is_retried_and_reported_once(browser, caplog):
+    caplog.set_level('INFO')
+    browser.error = 'keyring is locked'
+    source = cookies.CookieSource(retry_after=0)
+
+    async def scenario():
+        for _ in range(3):
+            jar, description = await source.for_room(RoomConfig(room_id=1, cookies_sessdata='manual'))
+            assert jar['SESSDATA'].value == 'manual'
+        assert browser.calls == 3  # no write to the database, yet it keeps trying
+        browser.error, browser.login = None, 'from-browser'
+        assert await source.refresh()
+        jar, description = await source.for_room(RoomConfig(room_id=1, cookies_sessdata='manual'))
+        assert jar['SESSDATA'].value == 'from-browser'
+        assert not await source.refresh() and browser.calls == 4  # readable again: back to waiting for writes
+
+    asyncio.run(scenario())
+    assert [r.levelname for r in caplog.records] == ['WARNING', 'INFO']
+    assert 'keyring is locked' in caplog.records[0].getMessage()
+
+
+def test_retries_of_an_unreadable_profile_are_spaced_out(browser):
+    browser.error = 'keyring is locked'
+    source = cookies.CookieSource(retry_after=3600)
+    for _ in range(3):
+        resolve(source)
+    assert browser.calls == 1
+
+
+def test_a_login_is_kept_while_its_profile_cannot_be_read(browser):
+    browser.login = 'from-browser'
+    source = cookies.CookieSource(retry_after=0)
+
+    async def scenario():
+        await source.refresh()
+        browser.error = 'database is locked'
+        browser.stamp += 1
+        assert not await source.refresh()
+        jar, _ = await source.for_room(RoomConfig(room_id=1, cookies_sessdata='manual'))
+        assert jar['SESSDATA'].value == 'from-browser'
+        browser.error, browser.login = None, None  # readable again, and logged out
+        assert await source.refresh()
+        jar, _ = await source.for_room(RoomConfig(room_id=1, cookies_sessdata='manual'))
+        assert jar['SESSDATA'].value == 'manual'
+
+    asyncio.run(scenario())

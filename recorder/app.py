@@ -1,4 +1,10 @@
-"""Command line entry point: read the config, run one task per room until interrupted."""
+"""Command line entry point: read the config, run one task per room until interrupted.
+
+Signals: ``SIGINT`` and ``SIGTERM`` finish the files being written and exit.
+``SIGUSR1`` checks the logins right away (see :mod:`recorder.watch`). It is not
+``SIGHUP``, the usual choice for "reload", because a closing terminal sends
+that one too, and a recorder started by hand should end with its terminal.
+"""
 import argparse
 import asyncio
 import logging
@@ -10,6 +16,7 @@ from . import api as bili
 from .config import ConfigError, load_config
 from .cookies import CookieSource
 from .room import RoomRecorder
+from .watch import LoginWatcher
 
 logger = logging.getLogger(__name__)
 
@@ -17,9 +24,14 @@ START_STAGGER = (2, 5)
 """Rooms start this many seconds apart, so a long room list does not hit the API all at once."""
 
 
-async def run_rooms(recorders, start_stagger=START_STAGGER):
+async def run_rooms(recorders, start_stagger=START_STAGGER, watcher=None):
     loop = asyncio.get_running_loop()
     stop = asyncio.Event()
+    watching = None
+    if watcher is not None:
+        watching = asyncio.create_task(watcher.run(), name='login-watcher')
+        # Stays installed to the very end: unhandled, this signal would kill the process.
+        loop.add_signal_handler(signal.SIGUSR1, watcher.check_now)
 
     def request_stop():
         logger.info('正在停止，保存录制中的文件...')
@@ -43,6 +55,8 @@ async def run_rooms(recorders, start_stagger=START_STAGGER):
         await asyncio.wait([stopper, *tasks], return_when=asyncio.FIRST_COMPLETED)
     finally:
         stopper.cancel()
+        if watching is not None:
+            watching.cancel()
         for task in tasks:
             task.cancel()
         results = await asyncio.gather(*tasks, return_exceptions=True)
@@ -99,7 +113,7 @@ def main(argv=None):
         except OSError as e:
             print(f'Cannot create the saving directory: {e}', file=sys.stderr)
             return 2
-        await run_rooms(recorders)
+        await run_rooms(recorders, watcher=LoginWatcher(cookie_source, recorders, args.config))
         return 0
 
     try:
