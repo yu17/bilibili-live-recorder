@@ -1,0 +1,38 @@
+# systemd user unit for bilibili-live-recorder. See "作为 systemd 用户服务运行" in the README.
+#
+# Before installing, replace the two placeholders:
+#   /path/to/bilibili-live-recorder   this checkout (run "uv sync" in it once)
+#   /path/to/recordings               the folder holding config.json; recordings go below it
+# and check that uv really is at /usr/bin/uv ("command -v uv").
+
+[Unit]
+Description=Bilibili live recorder
+# Keep trying for good: a config that cannot be read yet (its disk mounting late)
+# ends the recorder at once, and it should come back when the disk is there.
+StartLimitIntervalSec=0
+
+[Service]
+Type=exec
+# config.json is read from here, and its relative paths (saving_path, cookies_file)
+# are resolved from here.
+WorkingDirectory=/path/to/recordings
+# --no-sync: start from the environment as it is, with no network access to check dependencies.
+# After pulling a change to pyproject.toml or uv.lock, run "uv sync" in the checkout once.
+ExecStart=/usr/bin/uv run --project /path/to/bilibili-live-recorder --no-sync \
+    /path/to/bilibili-live-recorder/run.py -c config.json
+# "systemctl --user reload bilibili-live-recorder": check the logins right away (cookies in the
+# browser, the cookie file, the login settings in config.json) and log which one each room uses.
+ExecReload=/usr/bin/kill -USR1 $MAINPID
+Environment=PYTHONUNBUFFERED=1
+# SIGTERM makes the recorder finish and close the files being written before it exits.
+# mixed: signal only uv, which passes it on. With the default, the recorder would get the
+# signal twice (from systemd and from uv).
+KillMode=mixed
+KillSignal=SIGTERM
+TimeoutStopSec=30
+Restart=always
+RestartSec=30
+
+[Install]
+# With lingering enabled for the user (loginctl enable-linger), this means "at boot".
+WantedBy=default.target

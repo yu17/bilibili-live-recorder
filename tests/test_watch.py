@@ -28,7 +28,14 @@ class Room:
         return '配置文件中的 SESSDATA' if self.cfg.cookies_sessdata else '未登录'
 
     async def run(self, delay=0):
-        await asyncio.sleep(3600)
+        try:
+            await asyncio.sleep(3600)
+        finally:
+            await asyncio.sleep(self.closing_takes)  # stands for writing out a recording
+            self.closed = True
+
+    closing_takes = 0
+    closed = False
 
 
 @pytest.fixture
@@ -191,3 +198,25 @@ def test_a_replaced_cookie_file_reaches_a_running_room(tmp_path):
                 await stop(task)
 
     asyncio.run(scenario())
+
+
+def test_a_stop_request_that_arrives_twice_still_lets_the_rooms_finish(tmp_path, browser, caplog):
+    caplog.set_level('INFO')
+    config, rooms, _ = setup(tmp_path)
+    for room in rooms:
+        room.closing_takes = 0.3
+
+    async def scenario():
+        running = asyncio.create_task(run_rooms(rooms, start_stagger=(0, 0)))
+        await asyncio.sleep(0.05)
+        # Under systemd both the service manager and "uv run" deliver the signal.
+        os.kill(os.getpid(), signal.SIGTERM)
+        os.kill(os.getpid(), signal.SIGTERM)
+        await asyncio.sleep(0.1)
+        os.kill(os.getpid(), signal.SIGTERM)  # and once more while the rooms are closing
+        os.kill(os.getpid(), signal.SIGINT)  # a doubled Ctrl-C, too
+        await asyncio.wait_for(running, 5)
+
+    asyncio.run(scenario())
+    assert all(room.closed for room in rooms)
+    assert sum('正在停止' in r.getMessage() for r in caplog.records) == 1

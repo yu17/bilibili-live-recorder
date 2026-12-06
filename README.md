@@ -12,7 +12,7 @@ A live stream recorder for Bilibili Live (live.bilibili.com). It watches any num
 
 ### 安装/Setup
 
-依赖和虚拟环境由[uv](https://docs.astral.sh/uv/)管理，需要 Python 3.11 或更新版本。
+需要 git 和 [uv](https://docs.astral.sh/uv/)。依赖和虚拟环境由 uv 管理，需要 Python 3.11 或更新版本（本机没有时 uv 会自动下载）。
 
 ```
 git clone --recurse-submodules git@github.com:yu17/bilibili-live-recorder.git
@@ -42,6 +42,8 @@ uv run run.py [-c <CONFIG_FILE>] [--cookies-browser] [--cookies-file] [--cookies
 三个`--cookies-*`参数都不加时，三种来源会按 浏览器、cookies 文件、SESSDATA 的顺序依次尝试。加了其中一个或几个时，只在选中的来源里查找（多个参数的先后顺序无所谓），详见下文“关于登录信息”。
 
 按`Ctrl-C`（或发送`SIGTERM`）退出。程序会先把正在录制的文件写完整再结束；再按一次`Ctrl-C`则立即退出。
+
+要让程序开机自动运行，见下文“作为 systemd 用户服务运行”。
 
 ### 配置文件设置
 
@@ -93,35 +95,33 @@ API 请求、弹幕连接使用同一份登录信息。日志中的`登录信息
 
 ### 作为 systemd 用户服务运行
 
-下面的用户服务在开机时启动程序（需要先执行一次`loginctl enable-linger`，否则要等到用户登录）。把它保存为`~/.config/systemd/user/bilibili-live-recorder.service`，路径按实际情况修改，然后执行`systemctl --user enable --now bilibili-live-recorder`：
+`systemd/bilibili-live-recorder.service`是一份用户服务（user unit）的模板，用来在开机时自动启动程序。一次完整的部署：
 
-```ini
-[Unit]
-Description=Bilibili live recorder
-# 配置文件所在的磁盘可能挂载得晚，所以不限制重试次数
-StartLimitIntervalSec=0
+1. 按上面“安装”一节准备好代码目录并执行过`uv sync`（服务启动时不会联网安装依赖）。
+2. 准备一个数据目录，放入`config.json`（以及`cookies.txt`，如果用到）。配置里的相对路径（`saving_path`、`cookies_file`）都相对于这个目录，所以录像默认保存在它下面的`files/`里。
+3. 安装并启用服务：
 
-[Service]
-Type=exec
-# 配置文件及其中的相对路径（saving_path、cookies_file）都相对于这个目录
-WorkingDirectory=/path/to/recordings
-# --no-sync：启动时不联网检查依赖。更新了 pyproject.toml / uv.lock 之后请手动 uv sync 一次
-ExecStart=/usr/bin/uv run --project /path/to/bilibili-live-recorder --no-sync \
-    /path/to/bilibili-live-recorder/run.py -c config.json
-# systemctl --user reload：立即重新检查登录信息
-ExecReload=/usr/bin/kill -USR1 $MAINPID
-Environment=PYTHONUNBUFFERED=1
-# SIGTERM 会让程序写完并关闭正在录制的文件后再退出
-KillSignal=SIGTERM
-TimeoutStopSec=30
-Restart=always
-RestartSec=30
-
-[Install]
-WantedBy=default.target
+```
+mkdir -p ~/.config/systemd/user
+cp systemd/bilibili-live-recorder.service ~/.config/systemd/user/
+# 编辑复制出来的文件：把 /path/to/bilibili-live-recorder 换成代码目录，
+# 把 /path/to/recordings 换成数据目录，并确认 uv 的路径（command -v uv）
+loginctl enable-linger          # 开机即启动，不必等用户登录
+systemctl --user daemon-reload
+systemctl --user enable --now bilibili-live-recorder
 ```
 
-日志用`journalctl --user -u bilibili-live-recorder -f`查看。`systemctl --user restart`会中断正在进行的录制（文件会被完整保存，之后新开一个文件）。
+常用命令：
+
+| 命令 | 作用 |
+|------|------|
+|`journalctl --user -u bilibili-live-recorder -f`| 查看日志。 |
+|`systemctl --user reload bilibili-live-recorder`| 立即重新检查登录信息（即发送`SIGUSR1`），不影响录制。 |
+|`systemctl --user restart bilibili-live-recorder`| 重启。更新代码，或修改了登录设置以外的配置之后需要。正在进行的录制会被中断：文件会完整保存，之后新开一个文件。 |
+
+更新代码后，如果`pyproject.toml`或`uv.lock`有变化，先在代码目录里执行一次`uv sync`再重启。
+
+模板里的`KillMode=mixed`不要去掉：默认设置下 systemd 和`uv run`会各发一次停止信号。程序对重复的`SIGTERM`不作反应，仍会把文件写完整，但没有必要多发一次。
 
 ### 录制行为
 

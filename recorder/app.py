@@ -1,6 +1,9 @@
 """Command line entry point: read the config, run one task per room until interrupted.
 
 Signals: ``SIGINT`` and ``SIGTERM`` finish the files being written and exit.
+A second Ctrl-C quits at once. A repeated ``SIGTERM`` changes nothing, because
+one stop request can arrive twice: a service manager signals every process of
+the service, and a launcher such as ``uv run`` passes its own copy on as well.
 ``SIGUSR1`` checks the logins right away (see :mod:`recorder.watch`). It is not
 ``SIGHUP``, the usual choice for "reload", because a closing terminal sends
 that one too, and a recorder started by hand should end with its terminal.
@@ -21,6 +24,9 @@ from .watch import LoginWatcher
 logger = logging.getLogger(__name__)
 
 START_STAGGER = (2, 5)
+FORCE_QUIT_AFTER = 1.0
+"""A Ctrl-C this long after the first one means "quit now"; an earlier one is the same keypress
+arriving twice."""
 """Rooms start this many seconds apart, so a long room list does not hit the API all at once."""
 
 
@@ -34,11 +40,12 @@ async def run_rooms(recorders, start_stagger=START_STAGGER, watcher=None):
         loop.add_signal_handler(signal.SIGUSR1, watcher.check_now)
 
     def request_stop():
+        if stop.is_set():
+            return
         logger.info('正在停止，保存录制中的文件...')
         stop.set()
-        # A second Ctrl-C falls through to Python's default handling.
-        for sig in (signal.SIGINT, signal.SIGTERM):
-            loop.remove_signal_handler(sig)
+        # From then on a Ctrl-C falls through to Python's default handling.
+        loop.call_later(FORCE_QUIT_AFTER, loop.remove_signal_handler, signal.SIGINT)
 
     for sig in (signal.SIGINT, signal.SIGTERM):
         loop.add_signal_handler(sig, request_stop)
