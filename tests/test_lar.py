@@ -42,6 +42,17 @@ RED_POCKET_V2 = {
 }
 
 
+# The draw of RED_POCKET_V2 opening, as seen in production, and a winner list. No winner list has
+# been captured yet, so that one only stands for "some JSON the site sent".
+RED_POCKET_DRAW = {
+    'lot_id': 2, 'sender_uid': 456, 'sender_name': 'a < b', 'sender_face': 'https://example.org/face.webp',
+    'end_time': 1796495250, 'h5_url': 'https://example.org/draw?id=2',
+    'awards': [{'gift_id': 0, 'gift_name': '电池红包', 'gift_pic': 'https://example.org/gift.png', 'num': 10}],
+    'total_price': 2000, 'rp_type': 3, 'icon_url': 'https://example.org/icon.png',
+}
+RED_POCKET_WINNERS = {'lot_id': 2, 'total_num': 1, 'winner_info': [[789, '观众 (a)', 5, 0]]}
+
+
 class FakeClient:
     room_id = 1000
 
@@ -113,8 +124,6 @@ def test_lar_analysis_can_parse_every_record_type():
 
     parser = LAR_analysis.LARParse()
     parser.stats_init(int(START * 1000))
-    parse = {'DANMAKU': parser.parse_danmaku, 'GIFT': parser.parse_gift, 'GUARD': parser.parse_guard,
-             'SUPERCHAT': parser.parse_sc, 'POP': parser.parse_pop, 'REDPOCKET': parser.parse_redpocket}
     lines = [
         lar.format_danmaku(DANMAKU, START),
         lar.format_gift(GIFT, START),
@@ -125,7 +134,7 @@ def test_lar_analysis_can_parse_every_record_type():
     ]
     for line in lines:
         info = parser.stampreg.match(line)
-        parse[info.group(2)](int(info.group(1)), info.group(3), line[info.end():])
+        parser.parse_record(info, line)
 
     danmaku = parser.cache_danmaku[0]
     assert (danmaku.uid, danmaku.guard, danmaku.medal_rid, danmaku.danmaku_text) == (123, 3, '545068', '1 &lt; 2 &amp; so on')
@@ -155,6 +164,12 @@ def test_the_public_chart_is_drawn_without_a_popularity_axis(tmp_path):
         + lar.format_online(START + 71, START, 800, 790)
         + lar.format_watched(START + 250, START, 2600)
         + lar.format_online(START + 251, START, 950, 950)
+        + lar.format_likes(START + 60, START, 2444)
+        + lar.format_likes(START + 240, START, 8763)
+        + lar.format_fans(START + 65, START, 1262574, 6002)
+        + lar.format_fans(START + 245, START, 1262578, 6040)
+        + lar.format_red_pocket_event('REDPOCKETDRAW', START + 100, START, RED_POCKET_DRAW)
+        + lar.format_red_pocket_event('REDPOCKETWIN', START + 280, START, RED_POCKET_WINNERS)
         + lar.format_popularity(START + 300, START, 1),
         encoding='utf-8',
     )
@@ -168,6 +183,15 @@ def test_the_public_chart_is_drawn_without_a_popularity_axis(tmp_path):
     report = (tmp_path / 'a.sensitive.txt').read_text()
     assert '红包,100.0千金瓜子' in report and '人气' not in report
     assert '看过人数,2600人' in report and '最高在线人数,950人' in report
+    assert '点赞数,8763' in report
+    assert '粉丝数,1262578人（+4）' in report and '粉丝团,6040人（+38）' in report
+    assert '红包抽奖,1次开奖,1份中奖名单' in report
+    # The red pocket events come back as the data that was recorded, minus pictures and links.
+    assert parser.redpocket_draws == [(2, {
+        'lot_id': 2, 'sender_uid': 456, 'sender_name': 'a < b', 'end_time': 1796495250,
+        'awards': [{'gift_id': 0, 'gift_name': '电池红包', 'num': 10}], 'total_price': 2000, 'rp_type': 3,
+    })]
+    assert parser.redpocket_wins == [(2, {'lot_id': 2, 'total_num': 1, 'winner_info': [[789, '观众 (a)', 5, 0]]})]
     # One value per minute: nothing before the first count, then the latest one, repeated through quiet minutes.
     watched = parser.trend_watched
     assert watched[0] != watched[0] and watched[1:] == [1500, 1500, 1500, 2600, 2600]
@@ -241,3 +265,40 @@ def test_reviewed_commands_are_not_reported_as_unknown(caplog):
     assert not caplog.records
     handler.handle(FakeClient(), {'cmd': 'SOMETHING_BILIBILI_ADDS_NEXT_YEAR', 'data': {'x': 1}})
     assert 'unknown cmd=SOMETHING_BILIBILI_ADDS_NEXT_YEAR' in caplog.text
+
+
+def test_counters_are_recorded(tmp_path):
+    handler = lar.LarHandler()
+    handler.writer = lar.LarWriter(tmp_path / 'a.lar')
+    # As sent by the site.
+    handler.handle(FakeClient(), {'cmd': 'LIKE_INFO_V3_UPDATE', 'data': {'click_count': 2444}})
+    handler.handle(FakeClient(), {'cmd': 'ROOM_REAL_TIME_MESSAGE_UPDATE', 'data': {
+        'roomid': 1000, 'fans': 1262574, 'red_notice': -1, 'fans_club': 6002}})
+    handler.handle(FakeClient(), {'cmd': 'LIKE_INFO_V3_UPDATE', 'data': {}})  # nothing usable
+    handler.handle(FakeClient(), {'cmd': 'ROOM_REAL_TIME_MESSAGE_UPDATE', 'data': {'fans': 5}})
+    handler.writer.close()
+    records = (tmp_path / 'a.lar').read_text(encoding='utf-8').splitlines()[1:]
+    assert [(STAMP.match(r).group(2), r[STAMP.match(r).end():]) for r in records] == [
+        ('LIKES', '2444'), ('FANS', '1262574,6002'),
+    ]
+
+
+def test_red_pocket_draws_and_winner_lists_are_kept_as_json(tmp_path):
+    handler = lar.LarHandler()
+    handler.writer = lar.LarWriter(tmp_path / 'a.lar')
+    handler.handle(FakeClient(), {'cmd': 'POPULARITY_RED_POCKET_V2_START', 'data': RED_POCKET_DRAW})
+    handler.handle(FakeClient(), {'cmd': 'POPULARITY_RED_POCKET_START', 'data': RED_POCKET_DRAW})  # same draw
+    handler.handle(FakeClient(), {'cmd': 'POPULARITY_RED_POCKET_WINNER_LIST', 'data': RED_POCKET_WINNERS})
+    handler.handle(FakeClient(), {'cmd': 'POPULARITY_RED_POCKET_V2_WINNER_LIST', 'data': RED_POCKET_WINNERS})
+    handler.handle(FakeClient(), {'cmd': 'POPULARITY_RED_POCKET_V2_WINNER_LIST', 'data': None})
+    handler.writer.close()
+    draw, winners = (tmp_path / 'a.lar').read_text(encoding='utf-8').splitlines()[1:]
+    match = STAMP.match(draw)
+    assert match.group(2) == 'REDPOCKETDRAW' and match.group(3).endswith(',2')
+    payload = draw[match.end():]
+    # One line, nothing that could be taken for an angle-bracket group, and no pictures or links.
+    assert '<' not in payload and 'a &lt; b' in payload and 'example.org' not in payload
+    assert '"awards":[{"gift_id":0,"gift_name":"电池红包","num":10}]' in payload
+    match = STAMP.match(winners)
+    assert match.group(2) == 'REDPOCKETWIN'
+    assert winners[match.end():] == '{"lot_id":2,"total_num":1,"winner_info":[[789,"观众 (a)",5,0]]}'

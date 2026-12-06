@@ -1,9 +1,11 @@
 #!/usr/bin/python
 
 import datetime as dt
+import json
 import os,sys
 import re
 import time
+import xml.sax.saxutils as xmlutil
 from collections import deque
 
 import matplotlib.cbook as cbook
@@ -89,6 +91,28 @@ class LARParse:
         self.report_generation_flag = 0
         self.concatenate = False
         self.savefile = {}
+        # Record tag -> the method that reads it.
+        self.parsers = {
+            'DANMAKU':self.parse_danmaku,
+            'GIFT':self.parse_gift,
+            'SUPERCHAT':self.parse_sc,
+            'GUARD':self.parse_guard,
+            'REDPOCKET':self.parse_redpocket,
+            'REDPOCKETDRAW':self.parse_redpocket_draw,
+            'REDPOCKETWIN':self.parse_redpocket_win,
+            'WATCHED':self.parse_watched,
+            'ONLINE':self.parse_online,
+            'LIKES':self.parse_likes,
+            'FANS':self.parse_fans,
+            'POP':self.parse_pop,
+        }
+
+    def parse_record(self,info,entry):
+        parser = self.parsers.get(info.group(2))
+        if parser is None:
+            print(f"Warning: Malformed LAR file with {info.group(2)} entry tag!\n")
+        else:
+            parser(int(info.group(1)),info.group(3),entry[info.end():])
 
     def stats_init(self,timestamp):
         self.individual_users = []
@@ -103,6 +127,10 @@ class LARParse:
         self.total_redpocket = 0
         self.max_watched = 0
         self.max_online = 0
+        self.max_likes = 0
+        self.fans = []
+        self.redpocket_draws = []
+        self.redpocket_wins = []
         self.trend_danmaku = []
         self.trend_gift_paid = []
         self.trend_gift_free = []
@@ -159,11 +187,16 @@ class LARParse:
             f.write(f'舰长,{self.total_guards_l3}人\n')
             f.write(f'提督,{self.total_guards_l2}人\n')
             f.write(f'总督,{self.total_guards_l1}人\n')
-            # Kept apart from the income: viewers can send the gifts they win from a red pocket on to the
-            # streamer, and those are counted as gifts.
             f.write(f'看过人数,{self.max_watched}人\n')
             f.write(f'最高在线人数,{self.max_online}人\n')
+            f.write(f'点赞数,{self.max_likes}\n')
+            if self.fans:
+                f.write(f'粉丝数,{self.fans[-1][0]}人（{self.fans[-1][0]-self.fans[0][0]:+d}）\n')
+                f.write(f'粉丝团,{self.fans[-1][1]}人（{self.fans[-1][1]-self.fans[0][1]:+d}）\n')
+            # Kept apart from the income: viewers can send the gifts they win from a red pocket on to the
+            # streamer, and those are counted as gifts.
             f.write(f'红包,{self.total_redpocket:.1f}千金瓜子（未计入总收益）\n')
+            f.write(f'红包抽奖,{len(self.redpocket_draws)}次开奖,{len(self.redpocket_wins)}份中奖名单\n')
 
     def stats_genreport_sensitive(self,filename):
         # Real time axis.
@@ -280,24 +313,7 @@ class LARParse:
                     records = f.readlines()
                 for entry in records:
                     info = self.stampreg.match(entry)
-                    if info.group(2)=='DANMAKU':
-                        self.parse_danmaku(int(info.group(1)),info.group(3),entry[info.end():])
-                    elif info.group(2)=='GIFT':
-                        self.parse_gift(int(info.group(1)),info.group(3),entry[info.end():])
-                    elif info.group(2)=='SUPERCHAT':
-                        self.parse_sc(int(info.group(1)),info.group(3),entry[info.end():])
-                    elif info.group(2)=='GUARD':
-                        self.parse_guard(int(info.group(1)),info.group(3),entry[info.end():])
-                    elif info.group(2)=='REDPOCKET':
-                        self.parse_redpocket(int(info.group(1)),info.group(3),entry[info.end():])
-                    elif info.group(2)=='WATCHED':
-                        self.parse_watched(int(info.group(1)),info.group(3),entry[info.end():])
-                    elif info.group(2)=='ONLINE':
-                        self.parse_online(int(info.group(1)),info.group(3),entry[info.end():])
-                    elif info.group(2)=='POP':
-                        self.parse_pop(int(info.group(1)),info.group(3),entry[info.end():])
-                    else:
-                        print(f"Warning: Malformed LAR file with {info.group(2)} entry tag!\n")
+                    self.parse_record(info,entry)
             self.stats_wrapup()
             if self.report_generation_flag&1:
                 self.stats_genreport_public(list(self.savefile.values())[0] if self.savefile else re.sub(r'.lar$','.clipguide.png',filelist[0]))
@@ -322,24 +338,7 @@ class LARParse:
             for entry in records:
                 info = self.stampreg.match(entry)
                 print(f'Processing {info.group(1)}',end='\r')
-                if info.group(2)=='DANMAKU':
-                    self.parse_danmaku(int(info.group(1)),info.group(3),entry[info.end():])
-                elif info.group(2)=='GIFT':
-                    self.parse_gift(int(info.group(1)),info.group(3),entry[info.end():])
-                elif info.group(2)=='SUPERCHAT':
-                    self.parse_sc(int(info.group(1)),info.group(3),entry[info.end():])
-                elif info.group(2)=='GUARD':
-                    self.parse_guard(int(info.group(1)),info.group(3),entry[info.end():])
-                elif info.group(2)=='REDPOCKET':
-                    self.parse_redpocket(int(info.group(1)),info.group(3),entry[info.end():])
-                elif info.group(2)=='WATCHED':
-                    self.parse_watched(int(info.group(1)),info.group(3),entry[info.end():])
-                elif info.group(2)=='ONLINE':
-                    self.parse_online(int(info.group(1)),info.group(3),entry[info.end():])
-                elif info.group(2)=='POP':
-                    self.parse_pop(int(info.group(1)),info.group(3),entry[info.end():])
-                else:
-                    print(f"Warning: Malformed LAR file with {info.group(2)} entry tag!\n")
+                self.parse_record(info,entry)
             self.stats_wrapup()
             if self.report_generation_flag&1:
                 self.stats_genreport_public(self.savefile[filename] if self.savefile and filename in self.savefile else re.sub(r'.lar$','.clipguide.png',filename))
@@ -468,6 +467,29 @@ class LARParse:
         self.reltime = max(self.reltime,float(meta))
         self.abstime = max(self.abstime,timestamp)
         self.max_online = max(self.max_online,int(online.split(',')[0]))
+
+    def parse_likes(self,timestamp,meta,likes):
+        self.reltime = max(self.reltime,float(meta))
+        self.abstime = max(self.abstime,timestamp)
+        self.max_likes = max(self.max_likes,int(likes))
+
+    def parse_fans(self,timestamp,meta,fans):
+        self.reltime = max(self.reltime,float(meta))
+        self.abstime = max(self.abstime,timestamp)
+        self.fans.append(tuple(int(i) for i in fans.split(',')))
+
+    def parse_redpocket_event(self,timestamp,meta,payload):
+        # (lot_id, the command's data). The data is kept whole: see recorder/lar.py on its layout.
+        meta = meta.split(',')
+        self.reltime = max(self.reltime,float(meta[0]))
+        self.abstime = max(self.abstime,timestamp)
+        return int(meta[1]),json.loads(xmlutil.unescape(payload))
+
+    def parse_redpocket_draw(self,timestamp,meta,payload):
+        self.redpocket_draws.append(self.parse_redpocket_event(timestamp,meta,payload))
+
+    def parse_redpocket_win(self,timestamp,meta,payload):
+        self.redpocket_wins.append(self.parse_redpocket_event(timestamp,meta,payload))
 
     def parse_pop(self,timestamp,meta,popularity):
         # The site retired the popularity value (it is a constant 1 now). The record still marks time:

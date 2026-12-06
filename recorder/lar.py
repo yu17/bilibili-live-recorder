@@ -23,6 +23,15 @@ which is what lines the record up with the video recorded alongside it.
 ``ONLINE``     ``(rel)online_count,count``. People in the room right now, and the length of the
                contribution ranking (高能用户). The two were equal whenever checked. Every few seconds.
 
+``LIKES``      ``(rel)click_count``. Likes given since the stream started.
+``FANS``       ``(rel)fans,fans_club``. Followers of the streamer and members of the fan club.
+``REDPOCKETDRAW``  ``(rel,lot_id)json``. A red pocket's draw opened: what it hands out (``awards``),
+               its ``total_price`` and when it ends.
+``REDPOCKETWIN``   ``(rel,lot_id)json``. A draw finished: the winner list as the site sent it.
+               The last two carry the command's ``data`` as one line of JSON, XML-escaped like
+               all free text, without picture and link fields. The winner list has not been seen
+               often enough to rely on a fixed layout, so nothing in it is picked apart here.
+
 Which websocket commands end up in a file, and which are deliberately left out,
 is decided by the command table of :class:`LarHandler` at the end of this module.
 
@@ -31,6 +40,7 @@ angle-bracket groups. A file always starts with a ``POP`` record at ``rel`` 0;
 ``LAR_analysis.py`` derives the start time of a file from its first record.
 """
 import collections
+import json
 import logging
 import time
 import xml.sax.saxutils as xmlutil
@@ -109,12 +119,36 @@ def format_online(now: float, start: float, online_count: int, count: int) -> st
     return f'[{int(now * 1000)}][ONLINE]({now - start:.3f}){online_count},{count}\n'
 
 
+def format_likes(now: float, start: float, click_count: int) -> str:
+    return f'[{int(now * 1000)}][LIKES]({now - start:.3f}){click_count}\n'
+
+
+def format_fans(now: float, start: float, fans: int, fans_club: int) -> str:
+    return f'[{int(now * 1000)}][FANS]({now - start:.3f}){fans},{fans_club}\n'
+
+
+_BULKY = ('pic', 'url', 'face', 'icon')
+
+
+def _compact(value):
+    """A command's data without picture and link fields, which make up most of its size."""
+    if isinstance(value, dict):
+        return {k: _compact(v) for k, v in value.items() if not any(word in k for word in _BULKY)}
+    if isinstance(value, list):
+        return [_compact(v) for v in value]
+    return value
+
+
+def format_red_pocket_event(tag: str, now: float, start: float, data: dict) -> str:
+    """A ``REDPOCKETDRAW`` or ``REDPOCKETWIN`` record."""
+    payload = json.dumps(_compact(data), ensure_ascii=False, separators=(',', ':'))
+    return f'[{int(now * 1000)}][{tag}]({now - start:.3f},{data.get("lot_id", 0)}){_text(payload)}\n'
+
+
 IGNORED_COMMANDS = {
     # Already recorded through another command; writing these as well would count an event twice.
     'GIFT_COMBO': 'combo banner for gifts that also arrive one by one as SEND_GIFT',
     'REVENUE_DISPLAY_EFFECT': 'on-screen effect of a purchase, seen for a guard that also arrived as GUARD_BUY',
-    # The purchase of a red pocket is POPULARITY_RED_POCKET[_V2]_NEW; this is its draw opening.
-    'POPULARITY_RED_POCKET_V2_START': 'a red pocket draw opened',
     # Rankings and widgets.
     'GUARD_HONOR_THOUSAND': 'the 千舰 honour list changed',
     'RANK_CHANGED': 'position of the room on a site ranking',
@@ -179,6 +213,7 @@ class LarHandler(blivedm.BaseHandler):
         self._on_live = on_live
         self._on_stopped = on_stopped
         self._red_pockets = collections.deque(maxlen=64)
+        self._red_pocket_events = collections.deque(maxlen=128)
 
     def _live_callback(self, client, command: dict):
         if self._on_live is not None:
@@ -208,6 +243,38 @@ class LarHandler(blivedm.BaseHandler):
             now = time.time()
             self._write(lambda start: format_online(now, start, online_count, count))
 
+    def _likes_callback(self, client, command: dict):
+        click_count = (command.get('data') or {}).get('click_count')
+        if isinstance(click_count, int):
+            now = time.time()
+            self._write(lambda start: format_likes(now, start, click_count))
+
+    def _fans_callback(self, client, command: dict):
+        data = command.get('data') or {}
+        fans, fans_club = data.get('fans'), data.get('fans_club')
+        if isinstance(fans, int) and isinstance(fans_club, int):
+            now = time.time()
+            self._write(lambda start: format_fans(now, start, fans, fans_club))
+
+    def _red_pocket_event(self, tag: str, command: dict):
+        data = command.get('data')
+        if not isinstance(data, dict):
+            return
+        # The old and the V2 command may both report the same draw.
+        key = (tag, data.get('lot_id'))
+        if key[1] is not None:
+            if key in self._red_pocket_events:
+                return
+            self._red_pocket_events.append(key)
+        now = time.time()
+        self._write(lambda start: format_red_pocket_event(tag, now, start, data))
+
+    def _red_pocket_draw_callback(self, client, command: dict):
+        self._red_pocket_event('REDPOCKETDRAW', command)
+
+    def _red_pocket_winners_callback(self, client, command: dict):
+        self._red_pocket_event('REDPOCKETWIN', command)
+
     # The command table: websocket command -> what to do with it. blivedm's own table covers
     # danmaku, gifts, guards and SuperChats and calls the _on_...() methods below for them.
     _CMD_CALLBACK_DICT = blivedm.BaseHandler._CMD_CALLBACK_DICT.copy()
@@ -215,9 +282,15 @@ class LarHandler(blivedm.BaseHandler):
     _CMD_CALLBACK_DICT['LIVE'] = _live_callback
     _CMD_CALLBACK_DICT['POPULARITY_RED_POCKET_NEW'] = _red_pocket_callback
     _CMD_CALLBACK_DICT['POPULARITY_RED_POCKET_V2_NEW'] = _red_pocket_callback
-    # Audience counts. blivedm knows these two commands but drops them.
+    _CMD_CALLBACK_DICT['POPULARITY_RED_POCKET_START'] = _red_pocket_draw_callback
+    _CMD_CALLBACK_DICT['POPULARITY_RED_POCKET_V2_START'] = _red_pocket_draw_callback
+    _CMD_CALLBACK_DICT['POPULARITY_RED_POCKET_WINNER_LIST'] = _red_pocket_winners_callback
+    _CMD_CALLBACK_DICT['POPULARITY_RED_POCKET_V2_WINNER_LIST'] = _red_pocket_winners_callback
+    # Counters. blivedm knows these commands but drops them.
     _CMD_CALLBACK_DICT['WATCHED_CHANGE'] = _watched_callback
     _CMD_CALLBACK_DICT['ONLINE_RANK_COUNT'] = _online_callback
+    _CMD_CALLBACK_DICT['LIKE_INFO_V3_UPDATE'] = _likes_callback
+    _CMD_CALLBACK_DICT['ROOM_REAL_TIME_MESSAGE_UPDATE'] = _fans_callback
     # A callback of None marks a command as known, with nothing to do.
     _CMD_CALLBACK_DICT.update(dict.fromkeys(IGNORED_COMMANDS))
 
