@@ -101,12 +101,16 @@ class LARParse:
         self.total_guards_l2 = 0
         self.total_guards_l1 = 0
         self.total_redpocket = 0
+        self.max_watched = 0
+        self.max_online = 0
         self.trend_danmaku = []
         self.trend_gift_paid = []
         self.trend_gift_free = []
         self.trend_sc = []
         self.trend_guard = []
         self.trend_redpocket = []
+        self.trend_watched = []
+        self.watched_by_slot = {}
         self.cache_danmaku = deque()
         self.cache_gift_paid = deque()
         self.cache_gift_free = deque()
@@ -133,6 +137,11 @@ class LARParse:
             self.trend_guard.append(0)
         while len(self.trend_redpocket)<self.max_trend_len:
             self.trend_redpocket.append(0)
+        # The watched count is a running total: a slot without an update repeats the one before.
+        latest = float('nan')
+        for slot in range(self.max_trend_len):
+            latest = self.watched_by_slot.get(slot,latest)
+            self.trend_watched.append(latest)
         self.xtick_width=min((self.max_trend_len//200+1)*5,60)
 
     def stats_genreport_text(self,filename):
@@ -152,6 +161,8 @@ class LARParse:
             f.write(f'总督,{self.total_guards_l1}人\n')
             # Kept apart from the income: viewers can send the gifts they win from a red pocket on to the
             # streamer, and those are counted as gifts.
+            f.write(f'看过人数,{self.max_watched}人\n')
+            f.write(f'最高在线人数,{self.max_online}人\n')
             f.write(f'红包,{self.total_redpocket:.1f}千金瓜子（未计入总收益）\n')
 
     def stats_genreport_sensitive(self,filename):
@@ -221,6 +232,15 @@ class LARParse:
         danmaku.xaxis.set_minor_locator(mdates.MinuteLocator(interval=1))
         danmaku.set_xlim(left=0,right=x[-1])
         danmaku.xaxis.set_major_formatter(mdates.DateFormatter('%H:%M',tz=dt.timezone.utc))
+        top=danmaku
+        # Files recorded before the watched count was kept have nothing to draw here.
+        if self.max_watched:
+            watched=danmaku.twinx()
+            watched.plot(x,np.array(self.trend_watched),label='看过')
+            watched.set_ylim(bottom=0)
+            watched.set_ylabel("看过（人）")
+            watched.legend(loc='upper right')
+            top=watched
         # Recompute lower x axis labels. Not in use right now.
         #lastpivot_timestamp = rx[0]
         #for timestamp in self.timestamp_list[1:]:
@@ -228,7 +248,7 @@ class LARParse:
         #    diff = dt.timedelta(seconds=86400)-(rx[pivot]-lastpivot_timestamp)
         #    x[pivot:] += diff
         #    lastpivot_timestamp = rx[pivot]
-        rtime=danmaku.twiny()
+        rtime=top.twiny()
         rtime.set_xlim(left=rx[0],right=rx[-1])
         rtime.set_ylim(bottom=0)
         rtime.plot(rx,y0,c='white')
@@ -270,6 +290,10 @@ class LARParse:
                         self.parse_guard(int(info.group(1)),info.group(3),entry[info.end():])
                     elif info.group(2)=='REDPOCKET':
                         self.parse_redpocket(int(info.group(1)),info.group(3),entry[info.end():])
+                    elif info.group(2)=='WATCHED':
+                        self.parse_watched(int(info.group(1)),info.group(3),entry[info.end():])
+                    elif info.group(2)=='ONLINE':
+                        self.parse_online(int(info.group(1)),info.group(3),entry[info.end():])
                     elif info.group(2)=='POP':
                         self.parse_pop(int(info.group(1)),info.group(3),entry[info.end():])
                     else:
@@ -308,6 +332,10 @@ class LARParse:
                     self.parse_guard(int(info.group(1)),info.group(3),entry[info.end():])
                 elif info.group(2)=='REDPOCKET':
                     self.parse_redpocket(int(info.group(1)),info.group(3),entry[info.end():])
+                elif info.group(2)=='WATCHED':
+                    self.parse_watched(int(info.group(1)),info.group(3),entry[info.end():])
+                elif info.group(2)=='ONLINE':
+                    self.parse_online(int(info.group(1)),info.group(3),entry[info.end():])
                 elif info.group(2)=='POP':
                     self.parse_pop(int(info.group(1)),info.group(3),entry[info.end():])
                 else:
@@ -427,6 +455,19 @@ class LARParse:
         while len(self.trend_redpocket)*self.resolution<=(self.abstime-self.abstime_start)/1000:
             self.trend_redpocket.append(0)
         self.trend_redpocket[(edata.time_abs-self.abstime_start)//1000//self.resolution] += edata.gift_coin_count/1000
+
+    def parse_watched(self,timestamp,meta,watched):
+        # A running total since the stream started. Each slot keeps the latest value it saw.
+        watched = int(watched)
+        self.reltime = max(self.reltime,float(meta))
+        self.abstime = max(self.abstime,timestamp)
+        self.max_watched = max(self.max_watched,watched)
+        self.watched_by_slot[(timestamp-self.abstime_start)//1000//self.resolution] = watched
+
+    def parse_online(self,timestamp,meta,online):
+        self.reltime = max(self.reltime,float(meta))
+        self.abstime = max(self.abstime,timestamp)
+        self.max_online = max(self.max_online,int(online.split(',')[0]))
 
     def parse_pop(self,timestamp,meta,popularity):
         # The site retired the popularity value (it is a constant 1 now). The record still marks time:

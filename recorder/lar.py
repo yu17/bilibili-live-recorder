@@ -1,4 +1,4 @@
-"""Live Activity Record (``.lar``) files: danmaku, gifts, guards, SuperChats and red pockets.
+"""Live Activity Record (``.lar``) files: danmaku, gifts, guards, SuperChats, red pockets, audience counts.
 
 One record per line, parsed by ``LAR_analysis.py``::
 
@@ -18,6 +18,10 @@ which is what lines the record up with the video recorded alongside it.
                ``<uid,"uname",user_level,guard_level>text``
 ``REDPOCKET``  ``(rel,gift_name,gift_id,rp_type,num,action,price)<uid,"uname",guard_level>gold,total_coin``
                The layout of ``GIFT``, with prices in gold coins like there.
+``WATCHED``    ``(rel)num``. How many people have watched since the stream started ("N人看过").
+               Only ever grows during a stream; arrives every few seconds.
+``ONLINE``     ``(rel)online_count,count``. People in the room right now, and the length of the
+               contribution ranking (高能用户). The two were equal whenever checked. Every few seconds.
 
 Which websocket commands end up in a file, and which are deliberately left out,
 is decided by the command table of :class:`LarHandler` at the end of this module.
@@ -95,6 +99,14 @@ def format_red_pocket(data: dict, start: float) -> str:
         f'{data.get("rp_type", 0)},{num},{_text(data.get("action", ""))},{price})'
         f'<{data["uid"]},"{_text(data["uname"])}",{guard_level}>gold,{price * num}\n'
     )
+
+
+def format_watched(now: float, start: float, num: int) -> str:
+    return f'[{int(now * 1000)}][WATCHED]({now - start:.3f}){num}\n'
+
+
+def format_online(now: float, start: float, online_count: int, count: int) -> str:
+    return f'[{int(now * 1000)}][ONLINE]({now - start:.3f}){online_count},{count}\n'
 
 
 IGNORED_COMMANDS = {
@@ -182,6 +194,20 @@ class LarHandler(blivedm.BaseHandler):
             self._red_pockets.append(lot_id)
         self._write(lambda start: format_red_pocket(data, start))
 
+    def _watched_callback(self, client, command: dict):
+        num = (command.get('data') or {}).get('num')
+        if isinstance(num, int):
+            now = time.time()
+            self._write(lambda start: format_watched(now, start, num))
+
+    def _online_callback(self, client, command: dict):
+        data = command.get('data') or {}
+        count = data.get('count')
+        online_count = data.get('online_count', count)
+        if isinstance(count, int) and isinstance(online_count, int):
+            now = time.time()
+            self._write(lambda start: format_online(now, start, online_count, count))
+
     # The command table: websocket command -> what to do with it. blivedm's own table covers
     # danmaku, gifts, guards and SuperChats and calls the _on_...() methods below for them.
     _CMD_CALLBACK_DICT = blivedm.BaseHandler._CMD_CALLBACK_DICT.copy()
@@ -189,6 +215,9 @@ class LarHandler(blivedm.BaseHandler):
     _CMD_CALLBACK_DICT['LIVE'] = _live_callback
     _CMD_CALLBACK_DICT['POPULARITY_RED_POCKET_NEW'] = _red_pocket_callback
     _CMD_CALLBACK_DICT['POPULARITY_RED_POCKET_V2_NEW'] = _red_pocket_callback
+    # Audience counts. blivedm knows these two commands but drops them.
+    _CMD_CALLBACK_DICT['WATCHED_CHANGE'] = _watched_callback
+    _CMD_CALLBACK_DICT['ONLINE_RANK_COUNT'] = _online_callback
     # A callback of None marks a command as known, with nothing to do.
     _CMD_CALLBACK_DICT.update(dict.fromkeys(IGNORED_COMMANDS))
 

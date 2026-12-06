@@ -151,6 +151,10 @@ def test_the_public_chart_is_drawn_without_a_popularity_axis(tmp_path):
         lar.format_popularity(START, START, 1)
         + lar.format_danmaku(DANMAKU, START)
         + lar.format_red_pocket(RED_POCKET, START)
+        + lar.format_watched(START + 70, START, 1500)
+        + lar.format_online(START + 71, START, 800, 790)
+        + lar.format_watched(START + 250, START, 2600)
+        + lar.format_online(START + 251, START, 950, 950)
         + lar.format_popularity(START + 300, START, 1),
         encoding='utf-8',
     )
@@ -159,10 +163,52 @@ def test_the_public_chart_is_drawn_without_a_popularity_axis(tmp_path):
     parser.parse([str(path)])
     labels = [axis.get_ylabel() for figure in map(plt.figure, plt.get_fignums()) for axis in figure.axes]
     plt.close('all')
-    assert '弹幕（条/分）' in labels and '人气' not in labels
+    assert '弹幕（条/分）' in labels and '看过（人）' in labels and '人气' not in labels
     assert (tmp_path / 'a.clipguide.png').stat().st_size > 0
     report = (tmp_path / 'a.sensitive.txt').read_text()
     assert '红包,100.0千金瓜子' in report and '人气' not in report
+    assert '看过人数,2600人' in report and '最高在线人数,950人' in report
+    # One value per minute: nothing before the first count, then the latest one, repeated through quiet minutes.
+    watched = parser.trend_watched
+    assert watched[0] != watched[0] and watched[1:] == [1500, 1500, 1500, 2600, 2600]
+
+
+def test_files_without_a_watched_count_get_a_chart_without_that_axis(tmp_path):
+    pytest.importorskip('matplotlib', reason='needs the "analysis" dependency group')
+    import matplotlib
+    matplotlib.use('Agg')
+    import matplotlib.pyplot as plt
+    import LAR_analysis
+
+    path = tmp_path / 'old.lar'
+    path.write_text(
+        lar.format_popularity(START, START, 1) + lar.format_danmaku(DANMAKU, START)
+        + lar.format_popularity(START + 120, START, 1),
+        encoding='utf-8',
+    )
+    parser = LAR_analysis.LARParse()
+    parser.report_generation_flag = 1
+    parser.parse([str(path)])
+    labels = [axis.get_ylabel() for figure in map(plt.figure, plt.get_fignums()) for axis in figure.axes]
+    plt.close('all')
+    assert '弹幕（条/分）' in labels and '看过（人）' not in labels
+
+
+def test_audience_counts_are_recorded(tmp_path):
+    handler = lar.LarHandler()
+    handler.writer = lar.LarWriter(tmp_path / 'a.lar')
+    # As sent by the site.
+    handler.handle(FakeClient(), {'cmd': 'WATCHED_CHANGE', 'data': {
+        'num': 1074, 'text_small': '1074', 'text_large': '1074人看过'}})
+    handler.handle(FakeClient(), {'cmd': 'ONLINE_RANK_COUNT', 'data': {
+        'count': 848, 'count_text': '848', 'online_count': 851, 'online_count_text': '851'}})
+    handler.handle(FakeClient(), {'cmd': 'ONLINE_RANK_COUNT', 'data': {'count': 9}})  # the older form
+    handler.handle(FakeClient(), {'cmd': 'WATCHED_CHANGE', 'data': {'text_small': '1.2万'}})  # nothing usable
+    handler.writer.close()
+    records = (tmp_path / 'a.lar').read_text(encoding='utf-8').splitlines()[1:]
+    assert [(STAMP.match(r).group(2), r[STAMP.match(r).end():]) for r in records] == [
+        ('WATCHED', '1074'), ('ONLINE', '851,848'), ('ONLINE', '9,9'),
+    ]
 
 
 def test_red_pocket_prices_are_written_in_gold_coins():
